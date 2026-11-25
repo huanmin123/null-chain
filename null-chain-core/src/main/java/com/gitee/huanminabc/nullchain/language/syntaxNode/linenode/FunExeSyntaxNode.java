@@ -93,7 +93,7 @@ public class FunExeSyntaxNode extends LineSyntaxNode {
 
             NfCalculator.arithmetic(stringBuilder.toString(), context);
         } catch (Exception e) {
-            throw new NfException("Line:{} ,运行函数错误: {}",syntaxNode.getLine(),syntaxNode);
+            throw new NfException(e, "Line:{} ,运行函数错误: {}",syntaxNode.getLine(),syntaxNode);
         }
     }
 

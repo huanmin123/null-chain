@@ -43,7 +43,16 @@ import java.util.function.Supplier;
  */
 public class NullUtil {
 
-    //判断不等于空并且如果是字符串类型那么也不能是空
+    /**
+     * 判断对象是否为空。
+     *
+     * <p>对 {@link NullCheck}（包括空链）会通过 {@code isEmpty()} 执行链并读取终态，
+     * 这不是不执行任务的纯查询。依赖未完成异步段时立即拒绝同步取值；只剩同步后缀时
+     * 可从已完成前缀继续，分支已完成时读取真实终态。</p>
+     *
+     * @param o 待判断对象
+     * @return 为空返回 true
+     */
     public static boolean is(Object o) {
         if (o == null) {
             return true;

@@ -7,10 +7,6 @@ import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
 
-import java.io.File;
-import java.io.FileOutputStream;
-import java.io.InputStream;
-
 /**
  * 文件下载响应处理策略
  * 
@@ -27,31 +23,10 @@ public class FileDownloadResponseStrategy implements ResponseStrategy {
         // 参数已在调用方校验，直接使用
         String filePath = String.valueOf(params[0]);
         
-        return OkHttpBuild.retry(url, retryCount, retryInterval, () -> {
+        return OkHttpBuild.retry(url, request, retryCount, retryInterval, () -> {
             try (Response response = okHttpClient.newCall(request.build()).execute()) {
-                if (response.body() == null) {
-                    return false;
-                }
-                FileOutputStream fileOutputStream = null;
-                try (InputStream inputStream = response.body().byteStream()) {
-                    File file = new File(filePath);
-                    // 判断文件目录
-                    if (!file.getParentFile().exists()) {
-                        file.getParentFile().mkdirs();
-                    }
-                    fileOutputStream = new FileOutputStream(file);
-                    byte[] buffer = new byte[2048];
-                    int len;
-                    while ((len = inputStream.read(buffer)) != -1) {
-                        fileOutputStream.write(buffer, 0, len);
-                    }
-                    return true;
-                } finally {
-                    if (fileOutputStream != null) {
-                        fileOutputStream.flush();
-                        fileOutputStream.close();
-                    }
-                }
+                OkHttpBuild.checkResponseStatus(response);
+                return OkHttpBuild.downloadOnce(response, filePath);
             }
         });
     }

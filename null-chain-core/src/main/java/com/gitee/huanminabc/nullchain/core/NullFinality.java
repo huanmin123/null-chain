@@ -6,6 +6,7 @@ import com.gitee.huanminabc.nullchain.common.NullCollect;
 import com.gitee.huanminabc.nullchain.common.NullKernel;
 
 import java.io.Serializable;
+import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -235,6 +236,20 @@ public interface NullFinality<T> extends NullKernel<T>, Serializable {
      * }</pre>
      */
     NullCollect collect();
+
+    /**
+     * 以 {@link java.util.concurrent.CompletionStage} 观察链值计算。
+     *
+     * <p>调用时启动或复用当前链值计算。成功空状态以 {@code null} 正常完成，
+     * 计算失败以异常完成并保留原始原因。每次调用返回独立观察句柄，
+     * 对该句柄或 {@code toCompletableFuture()} 返回值执行取消或完成只影响该观察者，
+     * 不改变共享链值和其他观察者。</p>
+     *
+     * <p>需要观察业务回调自身的完成或失败时，应持有该回调返回的派生 stage。</p>
+     *
+     * @return 当前链值的独立完成句柄
+     */
+    CompletionStage<T> toCompletionStage();
 
 
 

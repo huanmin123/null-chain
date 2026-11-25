@@ -40,4 +40,20 @@ public abstract class NullTaskFunAbs implements NullTaskFun {
     public    boolean preNullEnd(){
         return  true;
     }
+
+    /**
+     * 是否为同步转异步的边界节点。同步终结遇到尚未执行的边界节点时必须拒绝，
+     * 不能启动或消费后续任务。
+     */
+    public boolean isAsyncBoundary() {
+        return false;
+    }
+
+    /**
+     * 任务内部提交子任务所使用的线程池名称。仅任务组节点返回非空值，
+     * 用于避免当前执行线程属于该池时发生同池嵌套等待。
+     */
+    public String nestedThreadFactoryName() {
+        return null;
+    }
 }

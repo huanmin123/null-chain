@@ -17,7 +17,6 @@ import java.math.BigInteger;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
-import java.util.Date;
 import java.util.List;
 import java.util.Map;
 
@@ -41,26 +40,41 @@ public class NfRun {
     public static NfContextScope prepareContext(NfContext context, Logger logger, Map<String, Object> mainSystemContext) {
         // 开始执行，记录开始时间用于超时检查
         context.startExecution();
-        
-        String mainScopeId = NfContext.generateScopeId();
-        //设置全局作用域
-        context.setMainScopeId(mainScopeId);
-        context.setCurrentScopeId(mainScopeId);
-        //创建一个作用域(全局)
-        NfContextScope scope = context.createScope(mainScopeId, null, NfContextScopeType.ALL);
-        
-        //添加日志
-        if (logger != null) {
-            scope.addVariable(new NfVariableInfo("log", logger, logger.getClass()));
-        }
 
-        //设置系统变量
-        setupSystemVariables(scope);
-        
-        //添加系统上下文
-        setupMainSystemContext(scope, mainSystemContext);
-        
-        return scope;
+        //保存调用前的作用域状态，准备失败时恢复，避免复用上下文时残留本次执行状态
+        String previousMainScopeId = context.getMainScopeId();
+        String previousCurrentScopeId = context.getCurrentScopeId();
+        String mainScopeId = null;
+        try {
+            mainScopeId = NfContext.generateScopeId();
+            //设置全局作用域
+            context.setMainScopeId(mainScopeId);
+            context.setCurrentScopeId(mainScopeId);
+            //创建一个作用域(全局)
+            NfContextScope scope = context.createScope(mainScopeId, null, NfContextScopeType.ALL);
+
+            //添加日志
+            if (logger != null) {
+                scope.addVariable(new NfVariableInfo("log", logger, logger.getClass()));
+            }
+
+            //设置系统变量
+            setupSystemVariables(scope);
+
+            //添加系统上下文
+            setupMainSystemContext(scope, mainSystemContext);
+
+            return scope;
+        } catch (RuntimeException e) {
+            //准备阶段失败时回滚本次作用域和计时状态，正常路径行为不变
+            if (mainScopeId != null && context.getScope(mainScopeId) != null) {
+                context.removeScope(mainScopeId);
+            }
+            context.setMainScopeId(previousMainScopeId);
+            context.setCurrentScopeId(previousCurrentScopeId);
+            context.endExecution();
+            throw e;
+        }
     }
 
     /**
@@ -95,7 +109,11 @@ public class NfRun {
                     copiedValue = value; // 直接使用原值
                 } else {
                     //对可变对象进行深度复制,避免被修改
-                    copiedValue = BeanCopyUtil.deepCopy(value);
+                    try {
+                        copiedValue = BeanCopyUtil.deepCopy(value);
+                    } catch (RuntimeException e) {
+                        throw new NfException(e, "变量 {} 无法复制，请确认该变量及其对象图支持序列化深拷贝", entry.getKey());
+                    }
                     valueClass = copiedValue != null ? copiedValue.getClass() : valueClass;
                 }
                 scope.addVariable(new NfVariableInfo(entry.getKey(), copiedValue, valueClass));
@@ -173,14 +191,14 @@ public class NfRun {
             monitor.start();
         }
         context.setPerformanceMonitor(monitor);
-        
-        // 在执行前进行语法验证，提前发现语法错误
-        SyntaxValidator.validate(syntaxNodes);
-        
-        //初始化上下文和作用域
-        NfContextScope scope = prepareContext(context, logger, mainSystemContext);
 
         try {
+            // 在执行前进行语法验证，提前发现语法错误
+            SyntaxValidator.validate(syntaxNodes);
+
+            //初始化上下文和作用域
+            NfContextScope scope = prepareContext(context, logger, mainSystemContext);
+
             //执行语法节点（如果启用性能监控，传递monitor）
             if (monitor != null) {
                 SyntaxNodeFactory.executeAll(syntaxNodes, context, monitor);
@@ -238,9 +256,11 @@ public class NfRun {
      * 不可变类型包括：
      * - 基本类型的包装类（String, Integer, Long, Double, Float, Boolean, Byte, Short, Character）
      * - 数值类型（BigInteger, BigDecimal）
-     * - 日期时间类型（Date, LocalDate, LocalDateTime, LocalTime）
+     * - 不可变日期时间类型（LocalDate, LocalDateTime, LocalTime）
      * - Class类型
-     * 
+     *
+     * <p>注意：{@link java.util.Date} 是可变类型，不在免复制范围内，传入时会进行深拷贝。</p>
+     *
      * @param clazz 类型
      * @return 如果是不可变类型返回true，否则返回false
      */
@@ -264,9 +284,8 @@ public class NfRun {
         if (clazz == BigInteger.class || clazz == BigDecimal.class) {
             return true;
         }
-        // 日期时间类型
-        if (clazz == Date.class || 
-            clazz == LocalDate.class || 
+        // 不可变日期时间类型（java.util.Date 可变，需要复制）
+        if (clazz == LocalDate.class ||
             clazz == LocalDateTime.class || 
             clazz == LocalTime.class) {
             return true;

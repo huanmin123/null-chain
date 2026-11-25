@@ -284,9 +284,9 @@ public class NullLinkLogTest {
         String linkLog = getLinkLog(chain);
         assertNotNull(linkLog);
         assertFalse(linkLog.isEmpty(), "日志不应为空");
-        // NF 任务执行成功后应该包含 nfTask-> 或 nfTasks 相关标记
-        assertTrue(linkLog.contains("nfTask->") || linkLog.contains("nfTasks"), 
-                "NF任务日志应包含 'nfTask->' 或 'nfTasks' 标记，实际日志: " + linkLog);
+        // NF 任务组执行成功后应该包含 nfTasks-> 标记
+        assertTrue(linkLog.contains("nfTasks->"),
+                "NF任务组日志应包含 'nfTasks->' 标记，实际日志: " + linkLog);
     }
 
     // ========== 异常场景日志测试 ==========
@@ -439,12 +439,12 @@ public class NullLinkLogTest {
         // 验证必须包含 flatChain-> 标记（成功操作）
         assertTrue(linkLog.contains("flatChain->"), 
                 "日志应包含 'flatChain->' 标记，实际日志: " + linkLog);
-        // 验证包含 Null.of-> 标记
+        // 验证包含 Null.of-> 标记（外层链入口）
         assertTrue(linkLog.contains(" Null.of->"), 
                 "日志应包含 ' Null.of->' 标记，实际日志: " + linkLog);
-        // 验证包含 map-> 标记（嵌套链中的map操作）
-        assertTrue(linkLog.contains("map->"), 
-                "日志应包含 'map->' 标记，实际日志: " + linkLog);
+        // 嵌套链拥有独立日志，成功路径不并入外层日志
+        assertFalse(linkLog.contains("map->"), 
+                "嵌套链日志应独立，不应并入外层日志，实际日志: " + linkLog);
     }
 
     // ========== 并发场景日志完整性测试 ==========
@@ -501,6 +501,9 @@ public class NullLinkLogTest {
 
         NullChain<String> chain = Null.of(user)
                 .map(UserEntity::getName);
+
+        // 普通链延迟执行，终结后才能观察到执行日志
+        assertEquals("test", chain.orElse("DEFAULT"));
 
         String linkLog = getLinkLog(chain);
         assertNotNull(linkLog);
@@ -585,13 +588,37 @@ public class NullLinkLogTest {
         // 验证包含 flatChain-> 标记
         assertTrue(linkLog.contains("flatChain->"), 
                 "嵌套链日志应包含 'flatChain->' 标记，实际日志: " + linkLog);
-        // 验证包含多个 Null.of-> 标记（因为嵌套链中有多个 Null.of）
+        // 嵌套链拥有独立日志，外层只记录自身的 Null.of 和 flatChain 节点
         int nullOfCount = countOccurrences(linkLog, " Null.of->");
-        assertTrue(nullOfCount >= 2, 
-                "嵌套链日志应包含至少2个 ' Null.of->' 标记，实际数量: " + nullOfCount + "，日志: " + linkLog);
-        // 验证包含 map-> 标记
-        assertTrue(linkLog.contains("map->"), 
-                "嵌套链日志应包含 'map->' 标记，实际日志: " + linkLog);
+        assertEquals(1, nullOfCount,
+                "外层日志应只包含1个 ' Null.of->' 标记，实际数量: " + nullOfCount + "，日志: " + linkLog);
+        assertFalse(linkLog.contains("map->"),
+                "嵌套链日志应独立，不应并入外层日志，实际日志: " + linkLog);
+    }
+
+    @Test
+    public void testNestedChainFailureKeepsInnerLog() {
+        UserEntity user = new UserEntity();
+        user.setName("test");
+
+        try {
+            Null.of(user)
+                    .flatChain(u -> Null.of(u.getName())
+                            .map(s -> {
+                                throw new IllegalStateException("嵌套链失败");
+                            }))
+                    .get();
+            fail("应该抛出异常");
+        } catch (NullChainException e) {
+            String message = e.getMessage();
+            assertNotNull(message);
+            assertTrue(message.contains("map?"),
+                    "异常信息应保留嵌套链失败节点，实际消息: " + message);
+            assertTrue(message.contains("flatChain?"),
+                    "异常信息应包含外层 flatChain 失败节点，实际消息: " + message);
+            assertTrue(message.contains("嵌套链失败"),
+                    "异常信息应保留原始失败原因，实际消息: " + message);
+        }
     }
 }
 

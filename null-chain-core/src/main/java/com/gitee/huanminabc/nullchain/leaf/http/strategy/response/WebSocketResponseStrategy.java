@@ -345,12 +345,12 @@ public class WebSocketResponseStrategy implements ResponseStrategy {
             
             @Override
             public void onMessage(WebSocket webSocket, String text) {
-                controller.runWithContext(() -> handleOnMessageText(listener, controller, text, heartbeatHandler));
+                controller.runWithContext(() -> handleOnMessageText(webSocket, listener, controller, text, heartbeatHandler));
             }
             
             @Override
             public void onMessage(WebSocket webSocket, ByteString bytes) {
-                controller.runWithContext(() -> handleOnMessageBytes(listener, controller, bytes, heartbeatHandler));
+                controller.runWithContext(() -> handleOnMessageBytes(webSocket, listener, controller, bytes, heartbeatHandler));
             }
             
             @Override
@@ -457,16 +457,18 @@ public class WebSocketResponseStrategy implements ResponseStrategy {
     /**
      * 处理文本消息
      * 
+     * @param webSocket 收到消息的 WebSocket 实例
      * @param listener 用户的事件监听器
      * @param controller WebSocket 控制器
      * @param text 文本消息
      * @param heartbeatHandler 心跳处理器
      */
-    private void handleOnMessageText(WebSocketEventListener listener, WebSocketController controller,
+    private void handleOnMessageText(WebSocket webSocket, WebSocketEventListener listener,
+                                     WebSocketController controller,
                                      String text, WebSocketHeartbeatHandler heartbeatHandler) {
         // 检测心跳回复
         if (heartbeatHandler != null && heartbeatHandler.isHeartbeatResponse(text)) {
-            controller.updateHeartbeatResponseTime(heartbeatHandler);
+            controller.updateHeartbeatResponseTime(webSocket, heartbeatHandler);
             // 心跳回复不传递给用户监听器
             return;
         }
@@ -478,18 +480,20 @@ public class WebSocketResponseStrategy implements ResponseStrategy {
     /**
      * 处理二进制消息
      * 
+     * @param webSocket 收到消息的 WebSocket 实例
      * @param listener 用户的事件监听器
      * @param controller WebSocket 控制器
      * @param bytes 二进制消息
      * @param heartbeatHandler 心跳处理器
      */
-    private void handleOnMessageBytes(WebSocketEventListener listener, WebSocketController controller,
-                                     ByteString bytes, WebSocketHeartbeatHandler heartbeatHandler) {
+    private void handleOnMessageBytes(WebSocket webSocket, WebSocketEventListener listener,
+                                      WebSocketController controller,
+                                      ByteString bytes, WebSocketHeartbeatHandler heartbeatHandler) {
         byte[] byteArray = bytes.toByteArray();
         
         // 检测心跳回复
         if (heartbeatHandler != null && heartbeatHandler.isHeartbeatResponse(byteArray)) {
-            controller.updateHeartbeatResponseTime(heartbeatHandler);
+            controller.updateHeartbeatResponseTime(webSocket, heartbeatHandler);
             // 心跳回复不传递给用户监听器
             return;
         }

@@ -267,16 +267,27 @@ public class ForSyntaxNode extends BlockSyntaxNode {
                 }
                 // 验证范围顺序：如果起始值和结束值都是整数字面量，检查起始值是否大于结束值
                 if (startToken.type == TokenType.INTEGER && endToken.type == TokenType.INTEGER) {
-                    int start = Integer.parseInt(startToken.value);
-                    int end = Integer.parseInt(endToken.value);
-                    if (start > end) {
+                    try {
+                        long start = Long.parseLong(startToken.value);
+                        long end = Long.parseLong(endToken.value);
+                        if (start > end) {
+                            String context = printFor(forTokens);
+                            throw new NfSyntaxException(
+                                    startToken.line,
+                                    "for范围循环错误",
+                                    "起始值不能大于结束值",
+                                    context,
+                                    "请修正范围顺序，例如: for i in 1..10"
+                            );
+                        }
+                    } catch (NumberFormatException e) {
                         String context = printFor(forTokens);
                         throw new NfSyntaxException(
                                 startToken.line,
                                 "for范围循环错误",
-                                "起始值不能大于结束值",
+                                "范围值超出long可表示范围",
                                 context,
-                                "请修正范围顺序，例如: for i in 1..10"
+                                "请使用long范围内的整数端点"
                         );
                     }
                 }
@@ -372,16 +383,17 @@ public class ForSyntaxNode extends BlockSyntaxNode {
      *   <li>如果解析失败，则作为变量名从上下文中获取值</li>
      * </ol>
      *
-     * <p><b>类型限制</b>：只支持整数类型（Integer, Long, Short, Byte），
-     * 不支持浮点数（Double, Float），小数会直接报错。
+     * <p>端点按 long 保存，避免上下文 Long 变量被截断为 int；同时记录该端点是否需要
+     * long 宽度的循环变量：int 范围内的字面量、或 Integer/Short/Byte 变量保持原有
+     * Integer 循环变量语义，Long 变量或超出 int 的字面量使用 Long。</p>
      *
      * @param context  NF上下文
      * @param valueStr 值字符串（可能是常量或变量名）
      * @param line     行号（用于错误提示）
-     * @return 解析后的整数值
+     * @return 范围端点值及宽度
      * @throws NfException 如果值无法解析为整数、变量不存在、或是小数
      */
-    private int parseRangeValue(NfContext context, String valueStr, int line) {
+    private RangeValue parseRangeValue(NfContext context, String valueStr, int line) {
         // 快速检查：如果是小数字面量，直接报错
         if (valueStr.contains(".")) {
             throw new NfException(
@@ -391,7 +403,9 @@ public class ForSyntaxNode extends BlockSyntaxNode {
         }
         // 尝试解析为整数字面量
         try {
-            return Integer.parseInt(valueStr);
+            long literal = Long.parseLong(valueStr);
+            boolean longTyped = literal < Integer.MIN_VALUE || literal > Integer.MAX_VALUE;
+            return new RangeValue(literal, longTyped);
         } catch (NumberFormatException e) {
             // 不是整数字面量，尝试从上下文获取变量值
             NfVariableInfo variable = context.getVariable(valueStr);
@@ -418,10 +432,23 @@ public class ForSyntaxNode extends BlockSyntaxNode {
             // 只支持整数类型（Integer, Long, Short, Byte）
             if (value instanceof Integer || value instanceof Long ||
                 value instanceof Short || value instanceof Byte) {
-                return ((Number) value).intValue();
+                return new RangeValue(((Number) value).longValue(), value instanceof Long);
             }
             throw new NfException("Line:{} ,变量 '{}' 的值不是整数类型，实际类型: {}", line, valueStr, value.getClass().getSimpleName()
             );
+        }
+    }
+
+    /**
+     * 范围端点值及是否使用 long 宽度。
+     */
+    private static final class RangeValue {
+        private final long value;
+        private final boolean longTyped;
+
+        private RangeValue(long value, boolean longTyped) {
+            this.value = value;
+            this.longTyped = longTyped;
         }
     }
 
@@ -443,30 +470,38 @@ public class ForSyntaxNode extends BlockSyntaxNode {
         // 取出end（可能是常量或变量名）
         String end = forValue.get(4).value;
         // 优化：提前解析start和end，支持常量和变量两种形式
-        int startInt = parseRangeValue(context, start, forSyntaxNode.getLine());
-        int endInt = parseRangeValue(context, end, forSyntaxNode.getLine());
+        RangeValue startValue = parseRangeValue(context, start, forSyntaxNode.getLine());
+        RangeValue endValue = parseRangeValue(context, end, forSyntaxNode.getLine());
 
         // 循环
         if (childList == null) {
             // for循环体为空，直接返回
             return;
         }
-        for (int j = startInt; j <= endInt; j++) {
+        long startLong = startValue.value;
+        long endLong = endValue.value;
+        boolean longTyped = startValue.longTyped || endValue.longTyped;
+        if (startLong > endLong) {
+            clearBreakAllState(context, currentScopeId);
+            return;
+        }
+        long j = startLong;
+        while (true) {
             // 检查超时（每次循环迭代检查）
             context.checkTimeout();
-            
+
             // 检查全局breakAll标志（由breakall语句设置）
             if (context.isGlobalBreakAll()) {
                 break;
             }
             // 创建子作用域
             NfContextScope newScope = context.createChildScope(currentScopeId, NfContextScopeType.FOR);
-            // 将i的值赋值
-            newScope.addVariable(new NfVariableInfo(i, j, Integer.class));
+            // 将i的值赋值；int 范围保持原有 Integer 语义，任一端点为 Long 时使用 Long
+            Object loopValue = longTyped ? (Object) j : (Object) (int) j;
+            Class<?> loopType = longTyped ? Long.class : Integer.class;
+            newScope.addVariable(new NfVariableInfo(i, loopValue, loopType));
             // 执行子节点
-            if (childList != null) {
-                SyntaxNodeFactory.executeAll(childList, context);
-            }
+            SyntaxNodeFactory.executeAll(childList, context);
             // 移除子作用域
             context.removeScope(newScope.getScopeId());
 
@@ -486,6 +521,11 @@ public class ForSyntaxNode extends BlockSyntaxNode {
                 propagateBreakAllToAncestorFors(context, currentScopeId);
                 break;
             }
+            // 先判断是否到达上界再自增，避免 Long.MAX_VALUE 回绕导致错误或死循环
+            if (j == endLong) {
+                break;
+            }
+            j++;
         }
         clearBreakAllState(context, currentScopeId);
     }

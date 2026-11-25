@@ -1,6 +1,6 @@
 package com.gitee.huanminabc.nullchain.leaf.http.strategy.request;
 
-import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson2.JSON;
 import com.gitee.huanminabc.nullchain.common.function.TransienceUtil;
 import com.gitee.huanminabc.nullchain.enums.OkHttpPostEnum;
 import com.gitee.huanminabc.nullchain.leaf.http.OkHttpBuild;

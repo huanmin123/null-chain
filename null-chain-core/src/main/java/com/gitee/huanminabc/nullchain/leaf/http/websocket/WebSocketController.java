@@ -87,9 +87,11 @@ public class WebSocketController implements AutoCloseable {
     private volatile WebSocketHeartbeatHandler heartbeatHandler;
     
     /** 心跳间隔（毫秒） */
+    @Getter
     private volatile long heartbeatInterval = 30000;
     
     /** 心跳超时时间（毫秒） */
+    @Getter
     private volatile long heartbeatTimeout = 10000;
     
     /** 共享的线程池（用于重连任务） */
@@ -138,14 +140,31 @@ public class WebSocketController implements AutoCloseable {
         });
     }
     
+    /** 心跳生成/发送线程池（与定时器隔离，避免慢处理器占住共用定时线程） */
+    private static final ExecutorService HEARTBEAT_SENDER_EXECUTOR = Executors.newCachedThreadPool(new ThreadFactory() {
+        private final AtomicInteger threadNumber = new AtomicInteger(1);
+        @Override
+        public Thread newThread(Runnable r) {
+            Thread t = new Thread(r, "WebSocket-Heartbeat-Sender-" + threadNumber.getAndIncrement());
+            t.setDaemon(true);
+            return t;
+        }
+    });
+    
     /** 心跳发送任务 */
     private volatile ScheduledFuture<?> heartbeatSendTask;
     
     /** 心跳超时检测任务 */
     private volatile ScheduledFuture<?> heartbeatTimeoutTask;
     
-    /** 最后一次收到心跳回复的时间 */
-    private final AtomicLong lastHeartbeatResponseTime = new AtomicLong(0);
+    /** 当前未决心跳轮次的截止时间（System.nanoTime() 基准，0 表示没有未决轮次） */
+    private final AtomicLong heartbeatRoundDeadlineNanos = new AtomicLong(0L);
+    
+    /** 心跳生成/发送进行中标志（慢处理器不叠加执行） */
+    private final AtomicBoolean heartbeatSendInProgress = new AtomicBoolean(false);
+    
+    /** 心跳轮次代次（启动/停止检测时递增，防止旧发送任务写入新轮次） */
+    private final AtomicLong heartbeatEpoch = new AtomicLong(0L);
     
     /** 服务器返回的选中子协议
      * -- SETTER --
@@ -563,102 +582,84 @@ public class WebSocketController implements AutoCloseable {
         if (isDestroyed()) {
             return false;
         }
-        
-        // 发送队列中的所有消息
-        while (!messageQueue.isEmpty()) {
-            // 再次检查控制器是否已销毁
-            if (isDestroyed()) {
-                return false;
-            }
-            // 每次循环都重新获取 webSocket 和检查连接状态，确保线程安全
-            okhttp3.WebSocket ws = this.webSocket;
-            if (!isOpen() || ws == null) {
-                // 连接已关闭或未建立，停止发送
-                return false;
-            }
-            
-            WebSocketMessage message = messageQueue.peek();
-            if (message == null) {
-                break;
-            }
-            
-            boolean sent = false;
-            try {
-                // 在发送前再次检查连接状态和 webSocket 引用
-                if (!isOpen() || this.webSocket != ws) {
-                    // 连接状态已改变，停止发送
+
+        // 取队首、发送和出队必须串行，避免并发发送重复消息或误删后继消息。
+        synchronized (queueLock) {
+            while (!messageQueue.isEmpty()) {
+                if (isDestroyed()) {
                     return false;
                 }
-                
-                if (message.getType() == WebSocketMessage.MessageType.TEXT) {
-                    sent = ws.send(message.getText());
-                } else {
-                    sent = ws.send(okio.ByteString.of(message.getBytes()));
-                }
-                
-                // 发送后再次检查连接状态，确保在发送过程中连接未关闭
-                if (!isOpen() || this.webSocket != ws) {
-                    // 连接状态已改变，停止发送
+                okhttp3.WebSocket ws = this.webSocket;
+                if (!isOpen() || ws == null) {
+                    // 连接已关闭或未建立，停止发送
                     return false;
                 }
-                
-                if (sent) {
-                    // 发送成功，从队列中移除
-                    WebSocketMessage removed = messageQueue.poll();
-                    if (removed != null) {
-                        queueSize.decrementAndGet();
-                    }
-                    log.debug("消息发送成功，队列剩余: {}", queueSize.get());
-                } else {
-                    // 发送失败，增加重试次数
-                    int retryCount = message.incrementRetryCount();
-                    if (message.isRetryExhausted()) {
-                        // 超过最大重试次数，丢弃消息
-                        WebSocketMessage removed = messageQueue.poll();
-                        if (removed != null) {
-                            queueSize.decrementAndGet();
-                        }
-                        log.warn("消息发送失败，已超过最大重试次数（{}），丢弃消息。消息类型: {}, 队列剩余: {}", 
-                                retryCount, message.getType(), queueSize.get());
-                    } else {
-                        // 未超过最大重试次数，稍后重试
-                        log.debug("消息发送失败，重试次数: {}/{}, 稍后重试。消息类型: {}", 
-                                retryCount, WebSocketMessage.getMaxRetryCount(), message.getType());
-                    }
-                    // 停止尝试，等待下次重试
+
+                WebSocketMessage message = messageQueue.peek();
+                if (message == null) {
                     break;
                 }
-            } catch (Exception e) {
-                // 发送异常，可能是连接已关闭
-                // 再次检查连接状态
-                if (!isOpen() || this.webSocket != ws) {
-                    // 连接已关闭，停止发送
-                    log.debug("连接已关闭，停止发送消息");
-                    return false;
-                }
-                
-                // 发送异常，增加重试次数
-                int retryCount = message.incrementRetryCount();
-                if (message.isRetryExhausted()) {
-                    // 超过最大重试次数，丢弃消息
-                    WebSocketMessage removed = messageQueue.poll();
-                    if (removed != null) {
-                        queueSize.decrementAndGet();
+
+                try {
+                    if (!isOpen() || this.webSocket != ws) {
+                        return false;
                     }
-                    log.warn("消息发送异常，已超过最大重试次数（{}），丢弃消息。消息类型: {}, 异常: {}, 队列剩余: {}", 
-                            retryCount, message.getType(), e.getClass().getSimpleName(), queueSize.get(), e);
-                } else {
-                    // 未超过最大重试次数，稍后重试
-                    log.debug("消息发送异常，重试次数: {}/{}, 稍后重试。消息类型: {}, 异常: {}", 
-                            retryCount, WebSocketMessage.getMaxRetryCount(), message.getType(), 
-                            e.getClass().getSimpleName(), e);
+
+                    boolean sent = message.getType() == WebSocketMessage.MessageType.TEXT
+                            ? ws.send(message.getText())
+                            : ws.send(okio.ByteString.of(message.getBytes()));
+
+                    if (!isOpen() || this.webSocket != ws) {
+                        return false;
+                    }
+
+                    if (sent) {
+                        if (messageQueue.remove(message)) {
+                            queueSize.decrementAndGet();
+                        }
+                        log.debug("消息发送成功，队列剩余: {}", queueSize.get());
+                        continue;
+                    }
+                    handleSendFailure(message, null);
+                } catch (Exception e) {
+                    if (!isOpen() || this.webSocket != ws) {
+                        log.debug("连接已关闭，停止发送消息", e);
+                        return false;
+                    }
+                    handleSendFailure(message, e);
                 }
-                // 停止尝试，等待下次重试
+                // 发送失败后保留或释放队首，等待下次尝试
                 break;
             }
         }
-        
+
         return messageQueue.isEmpty();
+    }
+
+    /**
+     * 处理一次实际发送失败。累计三次失败后释放队首并记录原因，否则保留队首等待重试。
+     */
+    private void handleSendFailure(WebSocketMessage message, Exception cause) {
+        int retryCount = message.incrementRetryCount();
+        if (message.isRetryExhausted()) {
+            if (messageQueue.remove(message)) {
+                queueSize.decrementAndGet();
+            }
+            if (cause == null) {
+                log.error("消息发送被底层拒绝，累计失败{}次，释放队首。消息类型: {}, 队列剩余: {}",
+                        retryCount, message.getType(), queueSize.get());
+            } else {
+                log.error("消息发送异常，累计失败{}次，释放队首。消息类型: {}, 异常: {}, 队列剩余: {}",
+                        retryCount, message.getType(), cause.getClass().getSimpleName(), queueSize.get(), cause);
+            }
+        } else if (cause == null) {
+            log.warn("消息发送被底层拒绝，重试次数: {}/{}，保留队首。消息类型: {}, 队列剩余: {}",
+                    retryCount, WebSocketMessage.getMaxRetryCount(), message.getType(), queueSize.get());
+        } else {
+            log.warn("消息发送异常，重试次数: {}/{}，保留队首。消息类型: {}, 异常: {}, 队列剩余: {}",
+                    retryCount, WebSocketMessage.getMaxRetryCount(), message.getType(),
+                    cause.getClass().getSimpleName(), queueSize.get(), cause);
+        }
     }
     
     /**
@@ -700,41 +701,26 @@ public class WebSocketController implements AutoCloseable {
             return;
         }
         
+        // 停止旧任务后再应用新配置，避免旧任务用新配置误判
+        stopHeartbeat();
+        
         this.heartbeatHandler = handler;
         this.heartbeatInterval = interval > 0 ? interval : 30000;
         this.heartbeatTimeout = timeout > 0 ? timeout : 10000;
+        resetHeartbeatRound();
         
-        // 验证心跳参数合理性：超时时间应该大于间隔时间，否则可能导致误判
-        if (this.heartbeatTimeout <= this.heartbeatInterval) {
-            log.warn("心跳超时时间（{}ms）应该大于心跳间隔（{}ms），调整为间隔的2倍", 
-                    this.heartbeatTimeout, this.heartbeatInterval);
-            this.heartbeatTimeout = this.heartbeatInterval * 2;
-        }
-        
-        // 停止旧的心跳任务
-        stopHeartbeat();
-        
-        // 重置心跳超时处理标志
-        heartbeatTimeoutHandled = false;
-        
-        // 使用共享的心跳执行器（复用，避免频繁创建销毁）
-        
-        // 初始化最后回复时间为当前时间（连接刚建立时）
-        lastHeartbeatResponseTime.set(System.currentTimeMillis());
-        
-        // 启动心跳发送任务
+        // 心跳发送 tick：只负责提交，生成/发送在独立线程池执行
         heartbeatSendTask = SHARED_HEARTBEAT_EXECUTOR.scheduleAtFixedRate(wrapContext(() -> {
             try {
-                sendHeartbeat();
+                scheduleHeartbeatSend();
             } catch (Exception e) {
-                log.error("发送心跳异常", e);
+                log.error("调度心跳发送异常", e);
             }
         }), heartbeatInterval, heartbeatInterval, TimeUnit.MILLISECONDS);
         
-        // 启动超时检测任务（根据心跳间隔和超时时间动态调整检测频率）
-        // 检测频率 = min(心跳间隔/2, 心跳超时/4, 1000ms)，但至少每秒一次
+        // 超时检测频率跟随配置，允许配置小于 1 秒的超时时间
         long checkInterval = Math.min(Math.min(heartbeatInterval / 2, heartbeatTimeout / 4), 1000);
-        checkInterval = Math.max(checkInterval, 1000); // 至少每秒检查一次
+        checkInterval = Math.max(checkInterval, 1);
         
         heartbeatTimeoutTask = SHARED_HEARTBEAT_EXECUTOR.scheduleAtFixedRate(wrapContext(() -> {
             try {
@@ -744,9 +730,8 @@ public class WebSocketController implements AutoCloseable {
             }
         }), checkInterval, checkInterval, TimeUnit.MILLISECONDS);
         
-        log.debug("心跳超时检测频率: {}ms", checkInterval);
-        
-        log.debug("心跳检测已启动，间隔: {}ms, 超时: {}ms", heartbeatInterval, heartbeatTimeout);
+        log.debug("心跳检测已启动，间隔: {}ms, 超时: {}ms, 检测频率: {}ms",
+                heartbeatInterval, heartbeatTimeout, checkInterval);
     }
     
     /**
@@ -761,9 +746,16 @@ public class WebSocketController implements AutoCloseable {
             heartbeatTimeoutTask.cancel(false);
             heartbeatTimeoutTask = null;
         }
-        // 重置心跳超时处理标志
-        heartbeatTimeoutHandled = false;
+        resetHeartbeatRound();
         // 注意：不再关闭共享执行器，因为它是静态共享的
+    }
+    
+    /**
+     * 重置当前心跳轮次（重连或停止检测时调用）
+     */
+    private void resetHeartbeatRound() {
+        heartbeatEpoch.incrementAndGet();
+        heartbeatRoundDeadlineNanos.set(0L);
     }
     
     /**
@@ -785,140 +777,190 @@ public class WebSocketController implements AutoCloseable {
     }
     
     /**
-     * 发送心跳消息
+     * 调度一次心跳发送。
+     *
+     * <p>有未决轮次或已有生成/发送任务在途时跳过本次 tick，保证同一连接最多一轮待回复。</p>
      */
-    private void sendHeartbeat() {
+    private void scheduleHeartbeatSend() {
         if (!isOpen() || webSocket == null || heartbeatHandler == null) {
+            return;
+        }
+        if (heartbeatRoundDeadlineNanos.get() != 0L) {
+            log.debug("存在未决心跳轮次，跳过本次发送 tick");
+            return;
+        }
+        if (!heartbeatSendInProgress.compareAndSet(false, true)) {
+            log.debug("上一次心跳生成/发送尚未结束，跳过本次发送 tick");
             return;
         }
         
         try {
-            // 优先使用文本格式
-            String text = heartbeatHandler.generateHeartbeat();
-            if (text != null) {
-                boolean sent = webSocket.send(text);
-                if (sent) {
-                    log.debug("发送心跳消息（文本）: {}", text);
-                } else {
-                    log.warn("心跳消息发送失败（文本），连接可能已关闭");
+            HEARTBEAT_SENDER_EXECUTOR.execute(wrapContext(() -> {
+                try {
+                    sendHeartbeat();
+                } catch (Exception e) {
+                    log.error("发送心跳异常", e);
+                } finally {
+                    heartbeatSendInProgress.set(false);
                 }
-            } else {
-                // 使用二进制格式
-                byte[] bytes = heartbeatHandler.generateHeartbeatBytes();
-                if (bytes != null) {
-                    boolean sent = webSocket.send(okio.ByteString.of(bytes));
-                    if (sent) {
-                        log.debug("发送心跳消息（二进制），长度: {}", bytes.length);
-                    } else {
-                        log.warn("心跳消息发送失败（二进制），连接可能已关闭");
-                    }
-                } else {
-                    log.warn("心跳处理器未生成任何心跳消息（文本和二进制都返回null），可能导致心跳超时");
-                }
-            }
-        } catch (Exception e) {
-            log.warn("发送心跳消息异常", e);
+            }));
+        } catch (RuntimeException e) {
+            heartbeatSendInProgress.set(false);
+            log.error("提交心跳发送任务失败", e);
+            throw e;
         }
     }
     
-    /** 心跳超时检测锁（防止并发检测） */
-    private final Object heartbeatTimeoutLock = new Object();
-    
-    /** 心跳超时检测标志（防止重复处理） */
-    private volatile boolean heartbeatTimeoutHandled = false;
-    
     /**
-     * 检查心跳超时
-     * 
-     * <p>注意：此方法可能被多个线程并发调用，使用同步块确保线程安全。</p>
+     * 发送心跳消息。
+     *
+     * <p>只有底层接受发送后才启动本轮回复计时；无消息、生成异常或发送被拒绝时
+     * 不启动计时，并通过 error 日志暴露失败。</p>
      */
-    private void checkHeartbeatTimeout() {
-        // 快速检查，避免不必要的同步
-        if (!isOpen() || heartbeatHandler == null || heartbeatTimeoutHandled) {
+    private void sendHeartbeat() {
+        okhttp3.WebSocket ws = this.webSocket;
+        WebSocketHeartbeatHandler handler = this.heartbeatHandler;
+        long timeout = this.heartbeatTimeout;
+        long epoch = this.heartbeatEpoch.get();
+        if (!isOpen() || ws == null || handler == null) {
             return;
         }
         
-        long lastResponseTime = lastHeartbeatResponseTime.get();
-        long currentTime = System.currentTimeMillis();
-        long elapsed = currentTime - lastResponseTime;
-        
-        if (elapsed > heartbeatTimeout) {
-            // 使用同步块确保只有一个线程处理超时
-            synchronized (heartbeatTimeoutLock) {
-                // 双重检查，防止重复处理
-                if (heartbeatTimeoutHandled || !isOpen()) {
+        Object payload;
+        boolean textPayload;
+        try {
+            // 优先使用文本格式
+            String text = handler.generateHeartbeat();
+            if (text != null) {
+                payload = text;
+                textPayload = true;
+            } else {
+                // 使用二进制格式
+                byte[] bytes = handler.generateHeartbeatBytes();
+                if (bytes == null) {
+                    log.error("心跳处理器未生成任何心跳消息（文本和二进制都返回null），本轮不启动回复计时");
                     return;
                 }
-                
-                // 标记为已处理
-                heartbeatTimeoutHandled = true;
-                
-                // 再次检查连接状态，防止在检查过程中连接已关闭
-                WebSocketConnectionState currentState = this.connectionState;
-                if (currentState != WebSocketConnectionState.CONNECTED) {
-                    // 连接状态已经不是 CONNECTED（可能已经在关闭中），重置标志并返回
-                    heartbeatTimeoutHandled = false;
-                    return;
-                }
-                
-                // 原子性地更新状态为 CLOSING（表示正在关闭）
-                setConnectionState(WebSocketConnectionState.CLOSING);
-            
-            log.warn("心跳超时，已超过 {}ms 未收到回复", elapsed);
-            
-            // 检查心跳超时导致的重连次数，防止死循环
-            int heartbeatReconnectCount = heartbeatTimeoutReconnectCount.incrementAndGet();
-            if (heartbeatReconnectCount > MAX_HEARTBEAT_TIMEOUT_RECONNECT) {
-                log.error("心跳超时导致的重连次数已达到上限（{}次），停止重连，避免死循环。"
-                        + "可能是服务器不支持心跳或心跳配置不正确。", MAX_HEARTBEAT_TIMEOUT_RECONNECT);
-                // 直接关闭连接，不再重连
-                setConnectionState(WebSocketConnectionState.CLOSED);
-                okhttp3.WebSocket ws = this.webSocket;
-                if (ws != null) {
-                    // 再次检查连接状态，防止重复关闭
-                    if (this.connectionState == WebSocketConnectionState.CLOSED) {
-                        try {
-                            ws.close(1000, "心跳超时次数过多，停止重连");
-                        } catch (Exception e) {
-                            log.debug("关闭连接时发生异常", e);
-                        }
-                    }
-                }
-                    stopHeartbeat();
-                    heartbeatTimeoutHandled = false; // 重置标志
-                    return;
-                }
-                
-                // 心跳超时后，先关闭当前连接，然后触发重连（如果有重连触发器）
-                // 注意：状态已经在上面设置为 CLOSING
-                okhttp3.WebSocket ws = this.webSocket;
-                if (ws != null) {
-                    // 再次检查连接状态，防止在关闭过程中状态已改变
-                    if (this.connectionState == WebSocketConnectionState.CLOSING) {
-                        try {
-                            ws.close(1000, "心跳超时");
-                        } catch (Exception e) {
-                            log.debug("关闭连接时发生异常", e);
-                        }
-                    } else {
-                        log.debug("连接状态已改变，跳过关闭操作: {}", this.connectionState);
-                    }
-                }
-                
-                // 停止心跳检测
-                stopHeartbeat();
-                
-                // 触发重连（使用统一入口）
-                if (triggerReconnect("心跳超时（心跳超时重连次数: " + heartbeatReconnectCount + "/" + MAX_HEARTBEAT_TIMEOUT_RECONNECT + "）")) {
-                    log.info("心跳超时，已触发重连（心跳超时重连次数: {}/{}）", 
-                            heartbeatReconnectCount, MAX_HEARTBEAT_TIMEOUT_RECONNECT);
-                } else {
-                    log.warn("心跳超时，但无法触发重连（可能正在重连或未配置重连机制）");
-                }
-                
-                // 重置标志，允许下次检测
-                heartbeatTimeoutHandled = false;
+                payload = okio.ByteString.of(bytes);
+                textPayload = false;
             }
+        } catch (Exception e) {
+            log.error("生成心跳消息异常，本轮不启动回复计时", e);
+            return;
+        }
+        
+        // 生成期间可能发生重连或关闭，旧连接不发送
+        if (ws != this.webSocket || !isOpen() || handler != this.heartbeatHandler
+                || epoch != this.heartbeatEpoch.get()) {
+            log.debug("心跳生成完成时连接或检测轮次已变化，丢弃本次心跳");
+            return;
+        }
+        
+        boolean accepted;
+        try {
+            accepted = textPayload ? ws.send((String) payload) : ws.send((okio.ByteString) payload);
+        } catch (Exception e) {
+            log.error("发送心跳消息异常，本轮不启动回复计时", e);
+            return;
+        }
+        if (!accepted) {
+            log.error("心跳消息被底层拒绝发送（连接可能已关闭），本轮不启动回复计时");
+            return;
+        }
+        
+        if (ws != this.webSocket || !isOpen() || epoch != this.heartbeatEpoch.get()) {
+            log.debug("心跳发送成功后连接或检测轮次已变化，本轮不启动回复计时");
+            return;
+        }
+        
+        long deadline = System.nanoTime() + TimeUnit.MILLISECONDS.toNanos(timeout);
+        if (heartbeatRoundDeadlineNanos.compareAndSet(0L, deadline)) {
+            log.debug("心跳消息已发送（{}），本轮回复超时: {}ms", textPayload ? "文本" : "二进制", timeout);
+        }
+    }
+    
+    /** 心跳超时检测锁（防止关闭/重连处理与其他状态变更并发） */
+    private final Object heartbeatTimeoutLock = new Object();
+    
+    /**
+     * 检查心跳超时。
+     *
+     * <p>只对已接受发送的当前轮次计时；deadline 到达后通过 CAS 保证只处理一次。</p>
+     */
+    private void checkHeartbeatTimeout() {
+        long deadline = heartbeatRoundDeadlineNanos.get();
+        if (deadline == 0L) {
+            return;
+        }
+        long now = System.nanoTime();
+        if (now - deadline < 0) {
+            return;
+        }
+        if (!heartbeatRoundDeadlineNanos.compareAndSet(deadline, 0L)) {
+            return;
+        }
+        if (!isOpen() || heartbeatHandler == null) {
+            return;
+        }
+        
+        synchronized (heartbeatTimeoutLock) {
+            if (!isOpen()) {
+                return;
+            }
+            WebSocketConnectionState currentState = this.connectionState;
+            if (currentState != WebSocketConnectionState.CONNECTED) {
+                return;
+            }
+            // 原子性地更新状态为 CLOSING（表示正在关闭）
+            setConnectionState(WebSocketConnectionState.CLOSING);
+        }
+        
+        long timeout = this.heartbeatTimeout;
+        log.warn("心跳超时，已超过 {}ms 未收到回复", timeout);
+        
+        // 检查心跳超时导致的重连次数，防止死循环
+        int heartbeatReconnectCount = heartbeatTimeoutReconnectCount.incrementAndGet();
+        if (heartbeatReconnectCount > MAX_HEARTBEAT_TIMEOUT_RECONNECT) {
+            log.error("心跳超时导致的重连次数已达到上限（{}次），停止重连，避免死循环。"
+                    + "可能是服务器不支持心跳或心跳配置不正确。", MAX_HEARTBEAT_TIMEOUT_RECONNECT);
+            // 直接关闭连接，不再重连
+            setConnectionState(WebSocketConnectionState.CLOSED);
+            okhttp3.WebSocket ws = this.webSocket;
+            if (ws != null) {
+                try {
+                    ws.close(1000, "心跳超时次数过多，停止重连");
+                } catch (Exception e) {
+                    log.debug("关闭连接时发生异常", e);
+                }
+            }
+            stopHeartbeat();
+            return;
+        }
+        
+        // 心跳超时后，先关闭当前连接，然后触发重连（如果有重连触发器）
+        // 注意：状态已经在上面设置为 CLOSING
+        okhttp3.WebSocket ws = this.webSocket;
+        if (ws != null) {
+            if (this.connectionState == WebSocketConnectionState.CLOSING) {
+                try {
+                    ws.close(1000, "心跳超时");
+                } catch (Exception e) {
+                    log.debug("关闭连接时发生异常", e);
+                }
+            } else {
+                log.debug("连接状态已改变，跳过关闭操作: {}", this.connectionState);
+            }
+        }
+        
+        // 停止心跳检测
+        stopHeartbeat();
+        
+        // 触发重连（使用统一入口）
+        if (triggerReconnect("心跳超时（心跳超时重连次数: " + heartbeatReconnectCount + "/" + MAX_HEARTBEAT_TIMEOUT_RECONNECT + "）")) {
+            log.info("心跳超时，已触发重连（心跳超时重连次数: {}/{}）", 
+                    heartbeatReconnectCount, MAX_HEARTBEAT_TIMEOUT_RECONNECT);
+        } else {
+            log.warn("心跳超时，但无法触发重连（可能正在重连或未配置重连机制）");
         }
     }
     
@@ -928,9 +970,34 @@ public class WebSocketController implements AutoCloseable {
      * @param handler 心跳处理器
      */
     public void updateHeartbeatResponseTime(WebSocketHeartbeatHandler handler) {
-        if (handler != null && handler == this.heartbeatHandler) {
-            lastHeartbeatResponseTime.set(System.currentTimeMillis());
-            log.debug("收到心跳回复，更新时间: {}", lastHeartbeatResponseTime.get());
+        updateHeartbeatResponseTime(null, handler);
+    }
+    
+    /**
+     * 更新心跳回复时间（由策略类调用）。
+     *
+     * <p>只有当前连接上的待回复轮次才会被清除；旧连接或没有未决轮次的心跳消息
+     * 不产生轮次关联。</p>
+     *
+     * @param webSocket 收到消息的 WebSocket 实例，null 表示不校验来源
+     * @param handler 心跳处理器
+     */
+    public void updateHeartbeatResponseTime(okhttp3.WebSocket webSocket, WebSocketHeartbeatHandler handler) {
+        if (handler == null || handler != this.heartbeatHandler) {
+            return;
+        }
+        if (webSocket != null && webSocket != this.webSocket) {
+            log.debug("忽略旧连接的心跳回复");
+            return;
+        }
+        
+        long deadline = heartbeatRoundDeadlineNanos.get();
+        if (deadline == 0L) {
+            log.debug("收到未与待回复轮次关联的心跳回复，忽略");
+            return;
+        }
+        if (heartbeatRoundDeadlineNanos.compareAndSet(deadline, 0L)) {
+            log.debug("收到当前连接的心跳回复，清除本轮超时计时");
             
             // 收到心跳回复后，重置心跳超时重连计数（说明心跳机制正常工作）
             // 这样可以避免因为临时网络问题导致的心跳超时累积
@@ -1013,8 +1080,11 @@ public class WebSocketController implements AutoCloseable {
         setConnectionState(WebSocketConnectionState.CLOSED);
         
         // 清空消息队列
-        int clearedCount = queueSize.getAndSet(0);
-        messageQueue.clear();
+        int clearedCount;
+        synchronized (queueLock) {
+            clearedCount = queueSize.getAndSet(0);
+            messageQueue.clear();
+        }
         if (clearedCount > 0) {
             log.info("连接关闭，清空消息队列，丢弃 {} 条消息", clearedCount);
         }
@@ -1070,8 +1140,11 @@ public class WebSocketController implements AutoCloseable {
      * @return 清空的消息数量
      */
     public int clearMessageQueue() {
-        int clearedCount = queueSize.getAndSet(0);
-        messageQueue.clear();
+        int clearedCount;
+        synchronized (queueLock) {
+            clearedCount = queueSize.getAndSet(0);
+            messageQueue.clear();
+        }
         if (clearedCount > 0) {
             log.debug("清空消息队列，丢弃 {} 条消息", clearedCount);
         }

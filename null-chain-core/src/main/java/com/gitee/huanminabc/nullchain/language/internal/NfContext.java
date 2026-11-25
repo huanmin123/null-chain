@@ -86,10 +86,11 @@ public class NfContext {
     private static final Map<Class<?>, Class<?>> DEFAULT_INTERFACE_IMPL_MAP = Collections.unmodifiableMap(initInterfaceDefaultImplMap());
 
     /**
-     * 全局脚本执行超时时间（毫秒）
-     * 默认 5 分钟，可以通过 setGlobalTimeout() 方法修改
+     * 全局脚本执行超时时间（毫秒），所有 NfContext 共享该阈值。
+     * 默认 5 分钟，可以通过 setGlobalTimeout() 方法修改。
+     * 每个上下文从最外层 startExecution() 开始独立计时，该阈值只参与超时判断。
      */
-    private static long globalTimeoutMillis = 5 * 60 * 1000;
+    private static volatile long globalTimeoutMillis = 5 * 60 * 1000;
 
     /**
      * 设置全局脚本执行超时时间
@@ -155,10 +156,9 @@ public class NfContext {
     //导入的NF脚本上下文映射关系
     //key: 脚本名称, value: 脚本的上下文（用于函数调用时访问脚本的函数定义和作用域）
     private Map<String, NfContext> importedScriptContextMap = new HashMap<>();
-    
-    //临时变量存储（用于递归处理函数调用时共享临时变量）
-    //从 ThreadLocal 改为实例字段，因为每个脚本执行都有独立的 NfContext
-    private Map<String, Object> tempVarStorage = new HashMap<>();
+    //导入的NF脚本名称映射关系
+    //key: 导入别名, value: 脚本注册名称（用于识别不同脚本占用同一别名）
+    private Map<String, String> importedScriptNameMap = new HashMap<>();
     
     //递归深度计数器，用于判断是否是最外层调用
     //从 ThreadLocal 改为实例字段，因为每个脚本执行都有独立的 NfContext
@@ -290,6 +290,28 @@ public class NfContext {
     public NfContext getImportedScriptContext(String scriptName) {
         checkCleared();
         return importedScriptContextMap.get(scriptName);
+    }
+
+    /**
+     * 记录导入别名对应的脚本注册名称。
+     *
+     * @param alias      导入别名
+     * @param scriptName 脚本注册名称
+     */
+    public void addImportedScriptName(String alias, String scriptName) {
+        checkCleared();
+        importedScriptNameMap.put(alias, scriptName);
+    }
+
+    /**
+     * 获取导入别名当前绑定的脚本注册名称。
+     *
+     * @param alias 导入别名
+     * @return 脚本注册名称，未绑定返回 null
+     */
+    public String getImportedScriptName(String alias) {
+        checkCleared();
+        return importedScriptNameMap.get(alias);
     }
 
 
@@ -668,9 +690,9 @@ public class NfContext {
      * 检查脚本执行是否超时
      * 如果执行时间超过全局超时限制，抛出 NfTimeoutException
      * 
-     * <p>优化：使用缓存的时间戳，避免频繁调用 System.currentTimeMillis()。
-     * 在循环场景下，频繁调用会导致性能问题。
-     * 时间精度为100毫秒，对于超时检查场景已经足够。</p>
+     * <p>为避免高频路径反复访问系统时钟，本方法每 64 次调用才抽样读取一次时间，
+     * 因此超时可能延迟若干次检查才被发现。检查是协作式的，只在脚本节点、循环和
+     * 表达式计算等检查点生效，不会抢占正在执行的同步 Java 调用。</p>
      * 
      * @throws NfTimeoutException 如果脚本执行超时
      */
@@ -923,11 +945,11 @@ public class NfContext {
         if (importedScriptContextMap != null) {
             importedScriptContextMap.clear();
         }
+        if (importedScriptNameMap != null) {
+            importedScriptNameMap.clear();
+        }
         if (interfaceDefaultImplMap != null) {
             interfaceDefaultImplMap.clear();
-        }
-        if (tempVarStorage != null) {
-            tempVarStorage.clear();
         }
 
         // 重置其他字段

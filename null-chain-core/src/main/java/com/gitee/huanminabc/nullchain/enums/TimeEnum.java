@@ -1,425 +1,131 @@
-/*
- * ORACLE PROPRIETARY/CONFIDENTIAL. Use is subject to license terms.
- *
- *
- *
- *
- *
- *
- *
- *
- *
- *
- *
- *
- *
- *
- *
- *
- *
- *
- *
- *
- */
-
-/*
- *
- *
- *
- *
- *
- * Written by Doug Lea with assistance from members of JCP JSR-166
- * Expert Group and released to the public domain, as explained at
- * http://creativecommons.org/publicdomain/zero/1.0/
- */
-
 package com.gitee.huanminabc.nullchain.enums;
 
-import java.time.Year;
-import java.time.YearMonth;
-import java.util.function.Supplier;
+import java.math.BigInteger;
 
+/**
+ * 时间单位及换算。
+ *
+ * <p>无锚点换算采用 JDK {@link java.time.temporal.ChronoUnit} 的 Gregorian 平均时长：
+ * 月 {@value #C8} 毫秒、年 {@value #C9} 毫秒，周 7 日、日 24 小时，12 月等于 1 年。
+ * 换算按精确比例计算后向零截断一次；结果超出 {@code long} 范围时饱和到
+ * {@link Long#MIN_VALUE} 或 {@link Long#MAX_VALUE}。</p>
+ */
 public enum TimeEnum {
-
 
     /**
      * 毫秒
      */
-    MILLISECONDS {
-
-        public long toMillis(long d) {
-            return d;
-        }
-
-        public long toSeconds(long d) {
-            return d / (C3 / C2);
-        }
-
-        public long toMinutes(long d) {
-            return d / (C4 / C2);
-        }
-
-        public long toHours(long d) {
-            return d / (C5 / C2);
-        }
-
-        public long toDays(long d) {
-            return d / (C6 / C2);
-        }
-
-        public long toWeeks(long d) {
-            return d / (C7 / C2);
-        }
-
-        public long toMonths(long d) {
-            return d / (C8.get() / C2);
-        }
-
-        public long toYears(long d) {
-            return d / (C9.get() / C2);
-        }
-
-        public long convert(long d, TimeEnum u) {
-            return u.toMillis(d);
-        }
-    },
+    MILLISECONDS,
 
     /**
      * 秒
      */
-    SECONDS {
-
-        public long toMillis(long d) {
-            return x(d, C3 / C2, MAX / (C3 / C2));
-        }
-
-        public long toSeconds(long d) {
-            return d;
-        }
-
-        public long toMinutes(long d) {
-            return d / (C4 / C3);
-        }
-
-        public long toHours(long d) {
-            return d / (C5 / C3);
-        }
-
-        public long toDays(long d) {
-            return d / (C6 / C3);
-        }
-
-        public long toWeeks(long d) {
-            return d / (C7 / C3);
-        }
-
-        public long toMonths(long d) {
-            return d / (C8.get() / C3);
-        }
-
-        public long toYears(long d) {
-            return d / (C9.get() / C3);
-        }
-
-        public long convert(long d, TimeEnum u) {
-            return u.toSeconds(d);
-        }
-
-    },
+    SECONDS,
 
     /**
      * 分钟
      */
-    MINUTES {
-
-        public long toMillis(long d) {
-            return x(d, C4 / C2, MAX / (C4 / C2));
-        }
-
-        public long toSeconds(long d) {
-            return x(d, C4 / C3, MAX / (C4 / C3));
-        }
-
-        public long toMinutes(long d) {
-            return d;
-        }
-
-        public long toHours(long d) {
-            return d / (C5 / C4);
-        }
-
-        public long toDays(long d) {
-            return d / (C6 / C4);
-        }
-
-        public long toWeeks(long d) {
-            return d / (C7 / C4);
-        }
-
-        public long toMonths(long d) {
-            return d / (C8.get() / C4);
-        }
-
-        public long toYears(long d) {
-            return d / (C9.get() / C4);
-        }
-
-
-        public long convert(long d, TimeEnum u) {
-            return u.toMinutes(d);
-        }
-
-    },
+    MINUTES,
 
     /**
-     * 处理小时的情况
+     * 小时
      */
-    HOURS {
-
-        public long toMillis(long d) {
-            return x(d, C5 / C2, MAX / (C5 / C2));
-        }
-
-        public long toSeconds(long d) {
-            return x(d, C5 / C3, MAX / (C5 / C3));
-        }
-
-        public long toMinutes(long d) {
-            return x(d, C5 / C4, MAX / (C5 / C4));
-        }
-
-        public long toHours(long d) {
-            return d;
-        }
-
-        public long toDays(long d) {
-            return d / (C6 / C5);
-        }
-
-        public long toWeeks(long d) {
-            return d / (C7 / C5);
-        }
-
-        public long toMonths(long d) {
-            return d / (C8.get() / C5);
-        }
-
-        public long toYears(long d) {
-            return d / (C9.get() / C5);
-        }
-
-        public long convert(long d, TimeEnum u) {
-            return u.toHours(d);
-        }
-    },
+    HOURS,
 
     /**
-     * 处理天的情况
+     * 天
      */
-    DAYS {
-
-        public long toMillis(long d) {
-            return x(d, C6 / C2, MAX / (C6 / C2));
-        }
-
-        public long toSeconds(long d) {
-            return x(d, C6 / C3, MAX / (C6 / C3));
-        }
-
-        public long toMinutes(long d) {
-            return x(d, C6 / C4, MAX / (C6 / C4));
-        }
-
-        public long toHours(long d) {
-            return x(d, C6 / C5, MAX / (C6 / C5));
-        }
-
-        public long toDays(long d) {
-            return d;
-        }
-
-        public long toWeeks(long d) {
-            return d / (C7 / C6);
-        }
-
-        public long toMonths(long d) {
-            return d / (C8.get() / C6);
-        }
-
-        public long toYears(long d) {
-            return d / (C9.get() / C6);
-        }
-
-        public long convert(long d, TimeEnum u) {
-            return u.toDays(d);
-        }
-
-    },
+    DAYS,
 
     /**
-     * 处理星期的情况
+     * 周
      */
-    WEEKS {
-
-        public long toMillis(long d) {
-            return x(d, C7 / C2, MAX / (C7 / C2));
-        }
-
-        public long toSeconds(long d) {
-            return x(d, C7 / C3, MAX / (C7 / C3));
-        }
-
-        public long toMinutes(long d) {
-            return x(d, C7 / C4, MAX / (C7 / C4));
-        }
-
-        public long toHours(long d) {
-            return x(d, C7 / C5, MAX / (C7 / C5));
-        }
-
-        public long toDays(long d) {
-            return x(d, C7 / C6, MAX / (C7 / C6));
-        }
-
-        public long toWeeks(long d) {
-            return d;
-        }
-
-        public long toMonths(long d) {
-            return x(d, C7 / C8.get(), MAX / (C7 / C8.get()));
-        }
-
-        public long toYears(long d) {
-            return x(d, C7 / C9.get(), MAX / (C7 / C9.get()));
-        }
-
-
-        public long convert(long d, TimeEnum u) {
-            return u.toWeeks(d);
-        }
-
-    },
+    WEEKS,
 
     /**
-     * 处理月的情况
+     * 月（Gregorian 平均时长）
      */
-    MONTHS {
+    MONTHS,
 
-        public long toMillis(long d) {
-            return x(d, C8.get() / C2, MAX / (C8.get() / C2));
-        }
-
-        public long toSeconds(long d) {
-            return x(d, C8.get() / C3, MAX / (C8.get() / C3));
-        }
-
-        public long toMinutes(long d) {
-            return x(d, C8.get() / C4, MAX / (C8.get() / C4));
-        }
-
-        public long toHours(long d) {
-            return x(d, C8.get() / C5, MAX / (C8.get() / C5));
-        }
-
-        public long toDays(long d) {
-            return x(d, C8.get() / C6, MAX / (C8.get() / C6));
-        }
-
-        public long toWeeks(long d) {
-            return x(d, C8.get() / C7, MAX / (C8.get() / C7));
-        }
-
-        public long toMonths(long d) {
-            return d;
-        }
-
-        public long toYears(long d) {
-            return d / (C8.get() / C9.get());
-        }
-
-        public long convert(long d, TimeEnum u) {
-            return u.toMonths(d);
-        }
-
-    },
     /**
-     * 处理年的情况
+     * 年（Gregorian 平均时长）
      */
-    YEARS {
-
-        public long toMillis(long d) {
-            return x(d, C9.get() / C2, MAX / (C9.get() / C2));
-        }
-
-        public long toSeconds(long d) {
-            return x(d, C9.get() / C3, MAX / (C9.get() / C3));
-        }
-
-        public long toMinutes(long d) {
-            return x(d, C9.get() / C4, MAX / (C9.get() / C4));
-        }
-
-        public long toHours(long d) {
-            return x(d, C9.get() / C5, MAX / (C9.get() / C5));
-        }
-
-        public long toDays(long d) {
-            return x(d, C9.get() / C6, MAX / (C9.get() / C6));
-        }
-        public long toWeeks(long d) {
-            return x(d, C9.get() / C7, MAX / (C9.get() / C7));
-        }
-        public long toMonths(long d) {
-            return x(d, C9.get() / C8.get(), MAX / (C9.get() / C8.get()));
-        }
-
-        public long toYears(long d) {
-            return d;
-        }
-
-        public long convert(long d, TimeEnum u) {
-            return u.toYears(d);
-        }
-
-    };
+    YEARS;
 
 
-    // Handy constants for conversion methods
+    // Handy constants for conversion methods（全部以毫秒为基准）
     static final long C0 = 1L;
-    static final long C1 = C0 * 1000L;
-    static final long C2 = C1 * 1000L;
-    static final long C3 = C2 * 1000L;
-    static final long C4 = C3 * 60L;
-    static final long C5 = C4 * 60L;
-    static final long C6 = C5 * 24L; //一天的小时数
+    static final long C1 = 1000L;
+    static final long C2 = 1L; //毫秒
+    static final long C3 = 1000L; //秒
+    static final long C4 = 60L * 1000L; //分钟
+    static final long C5 = 60L * C4; //小时
+    static final long C6 = 24L * C5; //天
 
     //获取星期的天数
-    static final long C7 = C6 * 7L;
+    static final long C7 = 7L * C6;
 
-    //获取月的天数
-    static final Supplier<Long> C8 = () -> YearMonth.now().lengthOfMonth() * C6;
+    // ChronoUnit.MONTHS / YEARS 的 Gregorian 平均时长（毫秒）
+    static final long C8 = 2629746000L;
 
-    //获取年的天数
-    static final Supplier<Long> C9 = () -> (long) (C6 * (Year.of(Year.now().getValue()).isLeap() ? 366 : 365));
-
-
+    static final long C9 = 31556952000L;
 
     static final long MAX = Long.MAX_VALUE;
 
+    private static final BigInteger MAX_VALUE = BigInteger.valueOf(Long.MAX_VALUE);
+    private static final BigInteger MIN_VALUE = BigInteger.valueOf(Long.MIN_VALUE);
+
     /**
-     * Scale d by m, checking for overflow.
-     * This has a short name to make above code more readable.
+     * 返回该单位对应的毫秒数。
+     *
+     * @return 单位毫秒数
      */
-    static long x(long d, long m, long over) {
-        if (d > over) return Long.MAX_VALUE;
-        if (d < -over) return Long.MIN_VALUE;
-        return d * m;
+    long unitMillis() {
+        switch (this) {
+            case MILLISECONDS:
+                return C2;
+            case SECONDS:
+                return C3;
+            case MINUTES:
+                return C4;
+            case HOURS:
+                return C5;
+            case DAYS:
+                return C6;
+            case WEEKS:
+                return C7;
+            case MONTHS:
+                return C8;
+            case YEARS:
+                return C9;
+            default:
+                throw new AssertionError("未支持的时间单位: " + this);
+        }
     }
 
-    // To maintain full signature compatibility with 1.5, and to improve the
-    // clarity of the generated javadoc (see 6287639: Abstract methods in
-    // enum classes should not be listed as abstract), method convert
-    // etc. are not declared abstract but otherwise act as abstract methods.
+    /**
+     * 按精确比例换算并只向零截断一次，溢出饱和。
+     *
+     * @param d            源单位数量
+     * @param sourceMillis 源单位毫秒数
+     * @param targetMillis 目标单位毫秒数
+     * @return 目标单位数量
+     */
+    static long convertAmount(long d, long sourceMillis, long targetMillis) {
+        if (d == 0L) {
+            return 0L;
+        }
+        BigInteger result = BigInteger.valueOf(d)
+                .multiply(BigInteger.valueOf(sourceMillis))
+                .divide(BigInteger.valueOf(targetMillis));
+        if (result.compareTo(MAX_VALUE) > 0) {
+            return Long.MAX_VALUE;
+        }
+        if (result.compareTo(MIN_VALUE) < 0) {
+            return Long.MIN_VALUE;
+        }
+        return result.longValue();
+    }
 
     /**
      * Converts the given time duration in the given unit to this unit.
@@ -431,7 +137,7 @@ public enum TimeEnum {
      * {@code Long.MAX_VALUE} if positive.
      *
      * <p>For example, to convert 10 minutes to milliseconds, use:
-     * {@code TimeUnit.MILLISECONDS.convert(10L, TimeUnit.MINUTES)}
+     * {@code TimeEnum.MILLISECONDS.convert(10L, TimeEnum.MINUTES)}
      *
      * @param sourceDuration the time duration in the given {@code sourceUnit}
      * @param sourceUnit     the unit of the {@code sourceDuration} argument
@@ -440,9 +146,11 @@ public enum TimeEnum {
      * overflow, or {@code Long.MAX_VALUE} if it would positively overflow.
      */
     public long convert(long sourceDuration, TimeEnum sourceUnit) {
-        throw new AbstractMethodError();
+        if (sourceUnit == null) {
+            throw new NullPointerException("sourceUnit");
+        }
+        return convertAmount(sourceDuration, sourceUnit.unitMillis(), unitMillis());
     }
-
 
     /**
      * Equivalent to
@@ -454,7 +162,7 @@ public enum TimeEnum {
      * overflow, or {@code Long.MAX_VALUE} if it would positively overflow.
      */
     public long toMillis(long duration) {
-        throw new AbstractMethodError();
+        return convertAmount(duration, unitMillis(), C2);
     }
 
     /**
@@ -467,7 +175,7 @@ public enum TimeEnum {
      * overflow, or {@code Long.MAX_VALUE} if it would positively overflow.
      */
     public long toSeconds(long duration) {
-        throw new AbstractMethodError();
+        return convertAmount(duration, unitMillis(), C3);
     }
 
     /**
@@ -478,10 +186,9 @@ public enum TimeEnum {
      * @return the converted duration,
      * or {@code Long.MIN_VALUE} if conversion would negatively
      * overflow, or {@code Long.MAX_VALUE} if it would positively overflow.
-     * @since 1.6
      */
     public long toMinutes(long duration) {
-        throw new AbstractMethodError();
+        return convertAmount(duration, unitMillis(), C4);
     }
 
     /**
@@ -492,12 +199,10 @@ public enum TimeEnum {
      * @return the converted duration,
      * or {@code Long.MIN_VALUE} if conversion would negatively
      * overflow, or {@code Long.MAX_VALUE} if it would positively overflow.
-     * @since 1.6
      */
     public long toHours(long duration) {
-        throw new AbstractMethodError();
+        return convertAmount(duration, unitMillis(), C5);
     }
-
 
     /**
      * Equivalent to
@@ -505,23 +210,38 @@ public enum TimeEnum {
      *
      * @param duration the duration
      * @return the converted duration
-     * @since 1.6
      */
     public long toDays(long duration) {
-        throw new AbstractMethodError();
+        return convertAmount(duration, unitMillis(), C6);
     }
 
-    public long toYears(long duration) {
-        throw new AbstractMethodError();
-    }
-
+    /**
+     * 转换为周。
+     *
+     * @param duration 当前单位数量
+     * @return 周数量，溢出时饱和
+     */
     public long toWeeks(long duration) {
-        throw new AbstractMethodError();
+        return convertAmount(duration, unitMillis(), C7);
     }
 
+    /**
+     * 转换为月。
+     *
+     * @param duration 当前单位数量
+     * @return 月数量，溢出时饱和
+     */
     public long toMonths(long duration) {
-        throw new AbstractMethodError();
+        return convertAmount(duration, unitMillis(), C8);
     }
 
-
+    /**
+     * 转换为年。
+     *
+     * @param duration 当前单位数量
+     * @return 年数量，溢出时饱和
+     */
+    public long toYears(long duration) {
+        return convertAmount(duration, unitMillis(), C9);
+    }
 }

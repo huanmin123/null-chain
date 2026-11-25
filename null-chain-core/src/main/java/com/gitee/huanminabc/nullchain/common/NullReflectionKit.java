@@ -1,14 +1,15 @@
 package com.gitee.huanminabc.nullchain.common;
 
 import com.gitee.huanminabc.jcommon.reflect.ClassIdentifyUtil;
-import com.gitee.huanminabc.jcommon.reflect.ClassUtil;
 import com.gitee.huanminabc.jcommon.reflect.FieldUtil;
 import lombok.extern.slf4j.Slf4j;
 
 import java.lang.reflect.Array;
+import java.lang.reflect.Constructor;
 import java.lang.reflect.Field;
-import java.lang.reflect.InvocationTargetException;
 import java.lang.reflect.Method;
+import java.util.Collection;
+import java.util.Map;
 
 /**
  * Null反射工具类 - 提供反射操作的工具功能
@@ -50,9 +51,8 @@ public class NullReflectionKit {
         return exception;
     }
     public  static  <X extends Throwable> X orThrowable(X exception, StringBuilder linkLog) throws X {
-        //反射取出来最顶级的detailMessage,把链路信息放进去
-        Class<? extends Throwable> aClass = exception.getClass();
-        updateDetailMessage(exception, linkLog);
+        //供应者交付的异常实例由调用方持有，不修改其消息和 cause，只附加链路诊断。
+        appendSuppressedDiagnostic(exception, linkLog == null ? "" : linkLog.toString());
         return exception;
     }
 
@@ -63,18 +63,62 @@ public class NullReflectionKit {
         updateDetailMessage(exception, linkLog);
         //必须是NullChainException,如果不是就包装成NullChainException返回, 在空链中基本不会出现这种情况,但是为了保险起见拦一道
         if (!(exception instanceof NullChainException)) {
-            return new NullChainException(exception);
+            NullChainException wrapper = new NullChainException(exception);
+            String diagnostic = linkLog == null ? "" : linkLog.toString();
+            String causeMessage = exception.getMessage();
+            if (!diagnostic.isEmpty() && (causeMessage == null || !causeMessage.contains(diagnostic))) {
+                wrapper.appendDiagnostic(diagnostic);
+            }
+            return wrapper;
         }
         return (NullChainException) exception;
     }
     public  static  <X extends RuntimeException> X addRunErrorMessage(Class<? extends RuntimeException> exceptionClass, StackTraceElement[]  stackTraceElements, StringBuilder linkLog)  {
-        RuntimeException runtimeException = ClassUtil.newInstance(exceptionClass);
+        if (exceptionClass == null) {
+            throw new NullChainException(linkLog == null ? "" : linkLog.toString());
+        }
+        String diagnostic = linkLog == null ? "" : linkLog.toString();
+        RuntimeException runtimeException = newRuntimeException(exceptionClass, diagnostic);
         if (stackTraceElements!=null){
             runtimeException.setStackTrace(stackTraceElements);
         }
-        //反射取出来最顶级的detailMessage,把链路信息放进去
-        updateDetailMessage(runtimeException, linkLog);
          return (X) runtimeException;
+    }
+
+    /**
+     * 优先使用带消息的构造器；没有时退化为无参构造器并附加诊断。
+     * 不通过反射修改 Throwable.detailMessage，避免 JDK 17 模块访问失败。
+     */
+    private static RuntimeException newRuntimeException(Class<? extends RuntimeException> exceptionClass, String diagnostic) {
+        RuntimeException withMessage = tryNewException(exceptionClass, new Class<?>[]{String.class}, new Object[]{diagnostic});
+        if (withMessage != null) {
+            return withMessage;
+        }
+        RuntimeException withoutMessage = tryNewException(exceptionClass, new Class<?>[0], new Object[0]);
+        if (withoutMessage != null) {
+            appendSuppressedDiagnostic(withoutMessage, diagnostic);
+            return withoutMessage;
+        }
+        RuntimeException withCause = tryNewException(exceptionClass, new Class<?>[]{String.class, Throwable.class}, new Object[]{diagnostic, null});
+        if (withCause != null) {
+            return withCause;
+        }
+        // 极端情况下自定义异常没有任何可用构造器，仍返回框架可诊断异常，而不是抛出反射异常。
+        return new NullChainException(diagnostic);
+    }
+
+    private static RuntimeException tryNewException(Class<? extends RuntimeException> exceptionClass,
+                                                    Class<?>[] parameterTypes, Object[] args) {
+        try {
+            Constructor<? extends RuntimeException> constructor =
+                    exceptionClass.getDeclaredConstructor(parameterTypes);
+            if (!constructor.isAccessible()) {
+                constructor.setAccessible(true);
+            }
+            return constructor.newInstance(args);
+        } catch (Throwable ignored) {
+            return null;
+        }
     }
 
     //反射获取对象内部size 或者length 调用公共的方法就行, 如果没有就返回0
@@ -92,6 +136,16 @@ public class NullReflectionKit {
         if (aClass.isArray()) {
             return Array.getLength(object);
         }
+        // 优先使用公开接口，避免 JDK 17 对非公开实现类反射 setAccessible 失败。
+        if (object instanceof Collection) {
+            return ((Collection<?>) object).size();
+        }
+        if (object instanceof Map) {
+            return ((Map<?, ?>) object).size();
+        }
+        if (object instanceof CharSequence) {
+            return ((CharSequence) object).length();
+        }
 
         //否则取内部的size或者length方法,如果都没有那么返回0
         Method sizeMethod;
@@ -105,12 +159,16 @@ public class NullReflectionKit {
             }
         }
         try {
-            sizeMethod.setAccessible(true);
+            try {
+                sizeMethod.setAccessible(true);
+            } catch (Throwable ignored) {
+                // JDK 17 对非公开实现类可能拒绝开放，继续尝试直接调用公开方法。
+            }
             Object invoke = sizeMethod.invoke(object);
             if (invoke instanceof Integer || invoke instanceof Long) {
                 return (int) invoke;
             }
-        } catch (IllegalAccessException | InvocationTargetException e) {
+        } catch (Throwable ignored) {
             return 0;
         }
         return 0;
@@ -122,18 +180,44 @@ public class NullReflectionKit {
 
 
     private static  void updateDetailMessage(Throwable exception, StringBuilder linkLog) {
-        Field detailMessage = FieldUtil.getField(exception.getClass(),"detailMessage");
-        if (detailMessage != null) {
-            detailMessage.setAccessible(true);
-            try {
+        if (exception == null) {
+            return;
+        }
+        String diagnostic = linkLog == null ? "" : linkLog.toString();
+        if (exception instanceof NullChainException) {
+            ((NullChainException) exception).appendDiagnostic(diagnostic);
+            return;
+        }
+        try {
+            Field detailMessage = FieldUtil.getField(exception.getClass(), "detailMessage");
+            if (detailMessage != null) {
+                detailMessage.setAccessible(true);
                 String o = (String) detailMessage.get(exception);
                 if (o == null) {
                     o = "";
                 }
-                detailMessage.set(exception,   linkLog.toString()+" "+o);
-            } catch (IllegalAccessException e) {
-                throw new NullChainException(e);
+                detailMessage.set(exception, diagnostic + " " + o);
+                return;
             }
+        } catch (Throwable ignored) {
+            // JDK 17 未开放 java.lang 时反射会被拒绝，改用 suppressed 保留诊断。
+        }
+        appendSuppressedDiagnostic(exception, diagnostic);
+    }
+
+    private static void appendSuppressedDiagnostic(Throwable exception, String diagnostic) {
+        if (exception == null || diagnostic == null || diagnostic.isEmpty()) {
+            return;
+        }
+        try {
+            int previousCount = exception.getSuppressed().length;
+            exception.addSuppressed(new NullChainException(diagnostic));
+            if (exception.getSuppressed().length == previousCount) {
+                log.warn("异常 {} 已禁用 suppression，无法附加空链诊断: {}",
+                        exception.getClass().getName(), diagnostic);
+            }
+        } catch (Throwable suppressedFailure) {
+            log.warn("无法附加空链诊断信息，且异常已禁用 suppression", suppressedFailure);
         }
     }
 

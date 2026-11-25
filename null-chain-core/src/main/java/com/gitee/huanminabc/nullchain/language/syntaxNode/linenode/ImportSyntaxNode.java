@@ -1,6 +1,7 @@
 package com.gitee.huanminabc.nullchain.language.syntaxNode.linenode;
 
 import com.gitee.huanminabc.jcommon.multithreading.executor.ThreadFactoryUtil;
+import com.gitee.huanminabc.nullchain.common.NullChainException;
 import com.gitee.huanminabc.nullchain.common.NullConstants;
 import com.gitee.huanminabc.nullchain.language.NfCalculator;
 import com.gitee.huanminabc.nullchain.language.NfException;
@@ -206,10 +207,20 @@ public class ImportSyntaxNode extends LineSyntaxNode {
                 }
 
                 // 验证类是否存在
-                try {
-                    NfCalculator.resolveClass(classPath);
-                } catch (NfException e) {
-                    throw new NfException(e, "Line:{} ,import {} 语句错误,找不到类", token.getLine(), classPath);
+                if (importKind == ImportType.TASK) {
+                    // 任务导入：不初始化加载，先验证目标类型是 NullTask
+                    try {
+                        NullTaskFactory.checkTaskClass(classPath);
+                    } catch (NullChainException e) {
+                        throw new NfException(e, "Line:{} ,import task 语句错误,任务类不可用: {}",
+                            token.getLine(), classPath);
+                    }
+                } else {
+                    try {
+                        NfCalculator.resolveClass(classPath);
+                    } catch (NfException e) {
+                        throw new NfException(e, "Line:{} ,import {} 语句错误,找不到类", token.getLine(), classPath);
+                    }
                 }
 
                 // 解析类名作为默认名称
@@ -304,21 +315,18 @@ public class ImportSyntaxNode extends LineSyntaxNode {
                     syntaxNode.getLine(), name);
             }
 
-            context.addTask(name, classPath);
-
-            // 尝试注册任务到工厂
+            // 先把任务注册到工厂，只有注册成功后才写入上下文别名，失败不留下半成品
             try {
                 NullTask task = NullTaskFactory.getTask(classPath);
                 if (task == null) {
-                    Class<?> aClass = NfCalculator.resolveClass(classPath);
-                    if (NullTask.class.isAssignableFrom(aClass)) {
-                        NullTaskFactory.registerTask((Class)aClass);
-                    }
+                    NullTaskFactory.loadTaskByName(classPath);
                 }
-            } catch (NfException e) {
-                throw new NfException(e, "Line:{} ,import 任务错误,找不到任务类: {}",
+            } catch (NullChainException e) {
+                throw new NfException(e, "Line:{} ,import 任务错误,任务类不可用: {}",
                     syntaxNode.getLine(), classPath);
             }
+
+            context.addTask(name, classPath);
         } else if (importNode.getImportType() == ImportType.NF) {
             // NF脚本导入 - classPath 存储脚本注册名称，name 存储导入别名
             String scriptName = classPath; // 脚本注册名称（原始名称）
@@ -327,8 +335,18 @@ public class ImportSyntaxNode extends LineSyntaxNode {
             // 检查别名是否已被使用（重复导入检查）
             NfContextScope existingScope = context.getImportedScriptScope(importName);
             if (existingScope != null) {
-                // 重复导入同一个脚本，忽略
-                return;
+                String boundScript = context.getImportedScriptName(importName);
+                if (boundScript == null) {
+                    // 兼容旧状态：已有作用域但没有脚本名映射，补记后保持幂等
+                    context.addImportedScriptName(importName, scriptName);
+                    return;
+                }
+                if (scriptName.equals(boundScript)) {
+                    // 同一脚本重复使用同一别名导入，保持幂等
+                    return;
+                }
+                throw new NfException("Line:{} ,import nf 冲突: 别名 '{}' 已绑定脚本 '{}'，不能再绑定脚本 '{}'",
+                    syntaxNode.getLine(), importName, boundScript, scriptName);
             }
 
             // 检查别名是否与已导入的类型冲突
@@ -382,6 +400,7 @@ public class ImportSyntaxNode extends LineSyntaxNode {
             // 将脚本的全局作用域和上下文存储到当前上下文中，使用别名作为 key
             context.addImportedScriptScope(importName, scriptMainScope);
             context.addImportedScriptContext(importName, scriptContext);
+            context.addImportedScriptName(importName, scriptName);
         }
     }
 

@@ -1,6 +1,7 @@
 package com.gitee.huanminabc.nullchain.leaf.stream;
 
 import com.gitee.huanminabc.nullchain.common.*;
+import com.gitee.huanminabc.nullchain.core.NullChain;
 
 import static com.gitee.huanminabc.nullchain.common.NullLog.*;
 
@@ -131,5 +132,19 @@ public class NullLongStreamBase extends NullKernelAsyncAbstract<Long> implements
             return NullBuild.noEmpty(stream);
         });
         return NullBuild.busyStream(linkLog, taskList);
+    }
+
+    /**
+     * NullLongStream 接口本身不声明异步入口；公开实现类继承的签名同样明确拒绝，
+     * 且不消费底层流。
+     */
+    @Override
+    public NullChain<Long> async() {
+        throw new NullChainException("NullLongStream 不支持 async()，请在调用方执行器中使用 CompletableFuture.supplyAsync 聚合基础类型流");
+    }
+
+    @Override
+    public NullChain<Long> async(String threadFactoryName) {
+        throw new NullChainException("NullLongStream 不支持 async(String)，请在调用方执行器中使用 CompletableFuture.supplyAsync 聚合基础类型流");
     }
 }

@@ -1,7 +1,7 @@
 package com.gitee.huanminabc.nullchain;
 
 
-import com.alibaba.fastjson.JSONObject;
+import com.alibaba.fastjson2.JSONObject;
 import com.gitee.huanminabc.jcommon.reflect.ClassIdentifyUtil;
 import com.gitee.huanminabc.jcommon.str.StringUtil;
 import com.gitee.huanminabc.nullchain.common.*;
@@ -73,7 +73,12 @@ public class Null extends NullUtil {
      * @return 空的Null链，执行任何操作都会返回空值
      */
     public static <T> NullChain<T> empty() {
-        return new NullChainBase<>(newLinkLog(), newTaskList());
+        NullTaskList nullTaskList = newTaskList();
+        StringBuilder linkLog = newLinkLog();
+        // 空链也必须有一个空节点作为起点；否则终结回调会拿到 null 链节点，
+        // 且后续 map 会把 null 当作业务输入执行。
+        nullTaskList.add((__) -> NullBuild.empty());
+        return NullBuild.busy(linkLog, nullTaskList);
     }
 
     /**

@@ -1,6 +1,5 @@
 package com.gitee.huanminabc.nullchain.leaf.check;
 
-import com.gitee.huanminabc.jcommon.reflect.LambdaUtil;
 import com.gitee.huanminabc.nullchain.Null;
 import com.gitee.huanminabc.nullchain.common.*;
 import com.gitee.huanminabc.nullchain.common.function.NullFun;
@@ -84,7 +83,7 @@ public class NullCheckBase<T> extends NullKernelAsyncAbstract<T> implements Null
         // 获取字段名
         String fieldName;
         try {
-            fieldName = LambdaUtil.getFieldName(function);
+            fieldName = NullLambdaKit.getFieldName(function);
         } catch (Exception e) {
             // 如果无法获取字段名，使用默认名称
             fieldName = "field" + checkNodes.size();

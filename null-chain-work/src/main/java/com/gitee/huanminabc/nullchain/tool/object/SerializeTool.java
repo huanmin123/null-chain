@@ -28,7 +28,7 @@ public class SerializeTool implements NullTool<Serializable, byte[]> {
     public NullType checkTypeParams() {
         //最小参数为1 , 默认为true 开启检查类是否实现Serializable接口
         //但是在有些情况下, 你可能不想检查, 比如lombok生成的Builder类 或者其他插件导致的未知内部类被意外检查出没有实现Serializable接口导致无法序列化
-        return NullType.params(NullType.of("open", true, Boolean.class));
+        return NullType.params(0, NullType.of("open", true, Boolean.class));
     }
 
     @Override
@@ -44,13 +44,13 @@ public class SerializeTool implements NullTool<Serializable, byte[]> {
             }
         }
 
-        ObjectOutputStream oos;
-        ByteArrayOutputStream baos;
-        // 序列化
-        baos = new ByteArrayOutputStream();
-        oos = new ObjectOutputStream(baos);
-        oos.writeObject(preValue);
-        return baos.toByteArray();
+        // 序列化：流由 try-with-resources 关闭
+        try (ByteArrayOutputStream baos = new ByteArrayOutputStream();
+             ObjectOutputStream oos = new ObjectOutputStream(baos)) {
+            oos.writeObject(preValue);
+            oos.flush();
+            return baos.toByteArray();
+        }
     }
 
 

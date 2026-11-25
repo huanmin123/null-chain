@@ -1,6 +1,6 @@
 package com.gitee.huanminabc.test.nullchain.leaf.http;
 
-import com.alibaba.fastjson.annotation.JSONField;
+import com.alibaba.fastjson2.annotation.JSONField;
 import com.gitee.huanminabc.nullchain.leaf.http.OkHttpBuild;
 import com.gitee.huanminabc.nullchain.leaf.http.bo.FileBinary;
 import lombok.Data;

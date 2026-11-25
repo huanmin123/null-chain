@@ -47,13 +47,11 @@ public class NullStreamBase<T> extends NullKernelAsyncAbstract<T> implements Nul
             if (mapper == null) {
                 throw new NullChainException(linkLog.append(STREAM_MAP_Q).append("mapper must not be null").toString());
             }
-            R stream;
+            Stream<R> stream;
             try {
-                stream = (R) ((Stream) value).filter((data) -> {
-                    //对mapper进行加强,如果返回的是空那么就丢弃
-                    R apply = mapper.apply((T) data);
-                    return Null.non(apply) ;
-                }).map(mapper);
+                // 每个元素只调用一次 mapper，再排除映射为空的元素
+                // 显式保留目标类型 R，避免 JDK 17 对通配符 mapper 的捕获类型推断失败
+                stream = ((Stream<T>) value).<R>map(item -> mapper.apply(item)).filter(item -> Null.non(item));
             } catch (Exception e) {
                 linkLog.append(STREAM_MAP_Q);
                 throw NullReflectionKit.addRunErrorMessage(e, linkLog);
@@ -267,9 +265,10 @@ public class NullStreamBase<T> extends NullKernelAsyncAbstract<T> implements Nul
             if (mapper == null) {
                 throw new NullChainException(linkLog.append(STREAM_FLATMAP_Q).append("mapper must not be null").toString());
             }
-            R stream;
+            Stream<R> stream;
             try {
-                stream = (R) ((Stream) value).flatMap(mapper);
+                // mapper 返回包装流，展开时先执行包装并取出底层 JDK Stream
+                stream = ((Stream<T>) value).flatMap(data -> unwrapStream(mapper.apply(data)));
             } catch (Exception e) {
                 linkLog.append(STREAM_FLATMAP_Q);
                 throw NullReflectionKit.addRunErrorMessage(e, linkLog);
@@ -278,6 +277,30 @@ public class NullStreamBase<T> extends NullKernelAsyncAbstract<T> implements Nul
             return NullBuild.noEmpty(stream);
         });
         return NullBuild.busyStream(this);
+    }
+
+    /**
+     * 执行并展开 flatMap 返回的包装流。
+     *
+     * @param nullStream 包装流
+     * @param <R> 元素类型
+     * @return 底层 JDK Stream，包装为空时返回空流
+     */
+    @SuppressWarnings("unchecked")
+    private static <R> Stream<R> unwrapStream(NullStream<? extends R> nullStream) {
+        if (nullStream == null) {
+            return Stream.empty();
+        }
+        if (nullStream instanceof NullStreamBase) {
+            NullTaskList.NullNode<Object> node = ((NullStreamBase<?>) nullStream).taskList.runTaskAll();
+            if (node == null || node.isNull || !(node.value instanceof Stream)) {
+                return Stream.empty();
+            }
+            return (Stream<R>) node.value;
+        }
+        // 非基础实现没有底层流访问入口，通过公开终结方法展开
+        List<? extends R> list = nullStream.toList();
+        return list == null ? Stream.empty() : (Stream<R>) list.stream();
     }
 
     @Override

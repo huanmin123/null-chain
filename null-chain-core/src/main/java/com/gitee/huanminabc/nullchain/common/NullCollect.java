@@ -6,7 +6,10 @@ import com.gitee.huanminabc.nullchain.core.NullChain;
 import static com.gitee.huanminabc.nullchain.common.NullLog.*;
 
 import java.io.Serializable;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
 
 /**
@@ -71,8 +74,8 @@ public class NullCollect implements Serializable {
     /**
      * 根据类型获取收集的内容
      * 
-     * <p>根据指定的Class类型从收集器中获取对应的对象，并返回NullChain包装的结果。
-     * 如果找不到对应类型的对象，则返回空的NullChain。</p>
+     * <p>先按运行时类型精确查找；精确未命中时按可赋值类型查找。
+     * 唯一可赋值类型命中时返回该值，没有命中返回空链，多个可赋值类型命中时明确报歧义。</p>
      * 
      * @param <T> 要获取的对象类型
      * @param t 对象的Class类型
@@ -81,7 +84,7 @@ public class NullCollect implements Serializable {
     public <T> NullChain<T> get(Class<T> t) {
         NullTaskList nullTaskList = new NullTaskList();
         StringBuilder linkLog = new StringBuilder(NullConstants.STRING_BUILDER_INITIAL_CAPACITY);
-        Object o = nullMap.get(t);
+        Object o = find(t, linkLog);
         nullTaskList.add((__) -> {
             if (Null.is(o)) {
                 linkLog.append(NULL_COLLECT_GET_Q);
@@ -91,6 +94,38 @@ public class NullCollect implements Serializable {
             return NullBuild.noEmpty(o);
         });
         return NullBuild.busy(linkLog, nullTaskList);
+    }
+
+    /**
+     * 查找类型对应的已收集值。
+     *
+     * @param t       查询类型
+     * @param linkLog 链日志
+     * @return 命中的值；无命中返回 null
+     */
+    private Object find(Class<?> t, StringBuilder linkLog) {
+        if (t == null) {
+            return null;
+        }
+        Object exact = nullMap.get(t);
+        if (exact != null) {
+            return exact;
+        }
+        Object matched = null;
+        List<String> candidates = new ArrayList<>();
+        for (Map.Entry<Class<?>, Object> entry : nullMap.entrySet()) {
+            if (t.isAssignableFrom(entry.getKey())) {
+                matched = entry.getValue();
+                candidates.add(entry.getKey().getName());
+            }
+        }
+        if (candidates.size() > 1) {
+            Collections.sort(candidates);
+            throw new NullChainException(linkLog.append(NULL_COLLECT_AMBIGUOUS)
+                    .append("查询类型: ").append(t.getName())
+                    .append(", 候选: ").append(candidates).toString());
+        }
+        return matched;
     }
 
     /**

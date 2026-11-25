@@ -14,6 +14,7 @@ import com.gitee.huanminabc.nullchain.leaf.http.sse.SSEReconnectManager;
 import com.gitee.huanminabc.nullchain.leaf.http.sse.SSEStreamController;
 import com.gitee.huanminabc.nullchain.leaf.http.strategy.ResponseStrategy;
 import lombok.extern.slf4j.Slf4j;
+import okhttp3.Call;
 import okhttp3.OkHttpClient;
 import okhttp3.Request;
 import okhttp3.Response;
@@ -26,7 +27,6 @@ import java.util.concurrent.Executors;
 import java.util.concurrent.ThreadFactory;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicInteger;
-import java.util.concurrent.atomic.AtomicReference;
 
 /**
  * SSE流式响应处理策略
@@ -60,10 +60,7 @@ public class SSEResponseStrategy implements ResponseStrategy {
     
     /** 换行符 */
     private static final String NEWLINE = "\n";
-    
-    /** SSE 专用客户端缓存（线程安全） */
-    private static final AtomicReference<OkHttpClient> cachedSseClient = new AtomicReference<>();
-    
+
     /** 共享的线程池（用于异步执行SSE请求） */
     private static final ExecutorService SHARED_EXECUTOR = createSharedExecutor();
 
@@ -200,7 +197,7 @@ public class SSEResponseStrategy implements ResponseStrategy {
         // 1. 如果retryCount==0，错误已经在executeWithRetry中处理了，这里不需要再处理
         // 2. 如果遇到不可重试的HTTP错误，错误已经在executeWithRetry中处理了，返回null，这里也不会处理
         // 3. 只有当所有重试都失败（循环结束）且错误是可重试的（网络错误或可重试的HTTP错误）时，才在这里处理
-        if (lastException != null && retryCount > 0) {
+        if (lastException != null && retryCount > 0 && !controller.isDestroyed()) {
             int attempt = retryCount;
             int errorCode = lastException instanceof SSEHttpException 
                     ? ((SSEHttpException) lastException).getHttpCode() 
@@ -261,6 +258,10 @@ public class SSEResponseStrategy implements ResponseStrategy {
      */
     private <T> void handleReconnectHttpError(String url, SSEEventListener<T> listener, 
                                              SSEController controller, SSEHttpException e) {
+        if (controller.isDestroyed()) {
+            log.debug("[SSE重连] 控制器已关闭，忽略重连失败");
+            return;
+        }
         controller.setReconnecting(false);
         
         if (e.isRetryable()) {
@@ -296,6 +297,10 @@ public class SSEResponseStrategy implements ResponseStrategy {
      */
     private <T> void handleReconnectNetworkError(String url, SSEEventListener<T> listener, 
                                                   SSEController controller, IOException e) {
+        if (controller.isDestroyed()) {
+            log.debug("[SSE重连] 控制器已关闭，忽略网络异常");
+            return;
+        }
         controller.setReconnecting(false);
         int currentAttempt = controller.getReconnectAttempt();
         log.warn("[SSE重连] 网络异常，当前重连次数: {}, URL: {}, 错误: {}", currentAttempt, url, e.getMessage());
@@ -340,11 +345,19 @@ public class SSEResponseStrategy implements ResponseStrategy {
                 executeSseRequest(okHttpClient, request, listener, decoder, attempt, controller, false);
                 return null;
             } catch (SSEHttpException e) {
+                if (controller.isDestroyed()) {
+                    log.debug("[SSE请求] 控制器已关闭，忽略握手失败");
+                    return e;
+                }
                 log.error("[SSE请求] 请求失败，HTTP状态码: {}, 未配置重试, URL: {}", e.getHttpCode(), url, e);
                 handleErrorWithState(listener, controller, attempt, e.getHttpCode(), 
                         "请求失败: " + e.getMessage(), e, SSEConnectionState.CONNECTING);
                 return e;
             } catch (IOException e) {
+                if (controller.isDestroyed()) {
+                    log.debug("[SSE请求] 控制器已关闭，忽略连接中断");
+                    return e;
+                }
                 log.error("[SSE请求] 请求失败，未配置重试, URL: {}", url, e);
                 handleErrorWithState(listener, controller, attempt, SSEErrorCode.NETWORK_ERROR, 
                         "请求失败: " + e.getMessage(), e, SSEConnectionState.CONNECTING);
@@ -359,6 +372,10 @@ public class SSEResponseStrategy implements ResponseStrategy {
                 executeSseRequest(okHttpClient, request, listener, decoder, i, controller, false);
                 return null; // 成功则返回
             } catch (SSEHttpException e) {
+                if (controller.isDestroyed()) {
+                    log.debug("[SSE请求] 控制器已关闭，停止重试");
+                    return null;
+                }
                 lastException = e;
                     if (e.isRetryable()) {
                     log.warn("[SSE请求] 请求失败，HTTP状态码: {} (可重试)，开始第{}/{}次重试, URL: {}",
@@ -386,6 +403,10 @@ public class SSEResponseStrategy implements ResponseStrategy {
                     return null;
                 }
             } catch (IOException e) {
+                if (controller.isDestroyed()) {
+                    log.debug("[SSE请求] 控制器已关闭，停止重试");
+                    return e;
+                }
                 lastException = e;
                 log.warn("[SSE请求] 请求失败，开始第{}/{}次重试, URL: {}", i, retryCount, url, e);
                 // 如果还有重试机会，则等待后继续（使用固定间隔）
@@ -581,8 +602,15 @@ public class SSEResponseStrategy implements ResponseStrategy {
         
         Response response = null;
         ResponseBody body = null;
+        Call call = sseClient.newCall(request.build());
+        controller.bindCall(call);
         try {
-            response = sseClient.newCall(request.build()).execute();
+            if (controller.isDestroyed()) {
+                // 握手前已关闭：不建立连接
+                call.cancel();
+                throw new IOException("SSE 控制器已关闭");
+            }
+            response = call.execute();
             body = response.body();
             
             // 检查响应状态
@@ -671,37 +699,27 @@ public class SSEResponseStrategy implements ResponseStrategy {
             listener.onError(attempt, SSEErrorCode.PROCESS_ERROR, "处理异常: " + e.getMessage(), e);
             // 包装为IOException但不应该被重试，这里抛出是为了终止执行
             throw new IOException("SSE处理异常（不可重试）", e);
+        } finally {
+            controller.clearCall(call);
         }
     }
     
     /**
-     * 获取或创建SSE专用客户端
-     * 如果原客户端已经配置了无限读取超时，则复用；否则创建新的客户端
-     * 
+     * 获取或创建当前原客户端对应的 SSE 客户端。
+     *
+     * <p>原客户端读超时为 0 时直接复用；否则每次从原客户端派生，只调整读超时，
+     * 保留其连接超时、代理、连接池、拦截器等配置，不使用跨客户端共享的单槽缓存。</p>
+     *
      * @param okHttpClient 原始OkHttp客户端
      * @return SSE专用客户端
      */
     private OkHttpClient getOrCreateSseClient(OkHttpClient okHttpClient) {
-        // 检查原客户端是否已经配置了无限读取超时
         if (okHttpClient.readTimeoutMillis() == 0) {
-            return okHttpClient; // 复用原客户端
+            return okHttpClient;
         }
-        
-        // 尝试从缓存获取
-        OkHttpClient cached = cachedSseClient.get();
-        if (cached != null && cached.readTimeoutMillis() == 0) {
-            return cached;
-        }
-        
-        // 创建新的SSE客户端并缓存
-        OkHttpClient sseClient = okHttpClient.newBuilder()
+        return okHttpClient.newBuilder()
                 .readTimeout(0, TimeUnit.SECONDS)
                 .build();
-        
-        // 尝试缓存（如果失败也不影响功能）
-        cachedSseClient.compareAndSet(null, sseClient);
-        
-        return sseClient;
     }
     
     /**
@@ -874,6 +892,11 @@ public class SSEResponseStrategy implements ResponseStrategy {
                 }
             }
 
+            // 取消底层 Call 可能让阻塞读取以 EOF 结束，此时仍按主动关闭处理
+            if (!finished && (streamController.isTerminated() || controller.isDestroyed())) {
+                interrupted = true;
+            }
+
             // 根据结束方式调用不同的回调
             SSEConnectionState currentState = controller.getConnectionState();
             if (interrupted) {
@@ -913,7 +936,7 @@ public class SSEResponseStrategy implements ResponseStrategy {
                 // 用户主动终止，不重连
                 controller.setConnectionState(SSEConnectionState.CLOSED);
                 notifyStateChanged(listener, controller, currentState, SSEConnectionState.CLOSED);
-                listener.onError(attempt, SSEErrorCode.USER_TERMINATED, "SSE流被用户终止", e);
+                listener.onInterrupt();
             } else {
                 // 连接意外断开，尝试自动重连
                 // 检查是否还有重连机会

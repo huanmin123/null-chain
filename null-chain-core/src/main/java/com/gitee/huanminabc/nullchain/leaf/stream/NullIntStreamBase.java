@@ -1,6 +1,7 @@
 package com.gitee.huanminabc.nullchain.leaf.stream;
 
 import com.gitee.huanminabc.nullchain.common.*;
+import com.gitee.huanminabc.nullchain.core.NullChain;
 
 import static com.gitee.huanminabc.nullchain.common.NullLog.*;
 
@@ -131,6 +132,19 @@ public class NullIntStreamBase  extends NullKernelAsyncAbstract<Integer> impleme
             return NullBuild.noEmpty(stream);
         });
         return NullBuild.busyStream(linkLog, taskList);
+    }
+
+    /**
+     * 基础类型流不提供链式异步终结。保留签名以兼容旧代码，调用时立即拒绝且不消费底层流。
+     */
+    @Override
+    public NullChain<Integer> async() {
+        throw new NullChainException("NullIntStream 不支持 async()，请在调用方执行器中使用 CompletableFuture.supplyAsync 聚合基础类型流");
+    }
+
+    @Override
+    public NullChain<Integer> async(String threadFactoryName) {
+        throw new NullChainException("NullIntStream 不支持 async(String)，请在调用方执行器中使用 CompletableFuture.supplyAsync 聚合基础类型流");
     }
 
 }

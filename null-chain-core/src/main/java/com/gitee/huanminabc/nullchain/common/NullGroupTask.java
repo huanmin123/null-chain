@@ -1,6 +1,7 @@
 package com.gitee.huanminabc.nullchain.common;
 
 import com.gitee.huanminabc.nullchain.task.NullTask;
+import com.gitee.huanminabc.nullchain.task.NullTaskFactory;
 import lombok.Data;
 
 /**
@@ -83,19 +84,15 @@ public class NullGroupTask {
 
     public static NullTaskInfo task(String taskClassName, Object... params) {
         try {
-            Class<?> aClass1 = Class.forName(taskClassName);
-            //判断是否是NULLTask的子类
-            if (!NullTask.class.isAssignableFrom(aClass1)) {
-                throw new NullChainException("NullGroupTask::task-> {}不是NULLTask的子类",taskClassName);
-            }
-            NullTaskInfo info = new NullTaskInfo();
-            info.setTaskClassName(taskClassName);
-            info.setParams(params);
-            return info;
-        } catch (ClassNotFoundException e) {
-            throw new NullChainException("NullGroupTask::task-> 找不到类:{}", taskClassName);
+            //不初始化加载，先验证任务类型
+            NullTaskFactory.checkTaskClass(taskClassName);
+        } catch (NullChainException e) {
+            throw new NullChainException(e, "NullGroupTask::task-> 任务类不可用:{}", taskClassName);
         }
-
+        NullTaskInfo info = new NullTaskInfo();
+        info.setTaskClassName(taskClassName);
+        info.setParams(params);
+        return info;
     }
 
 }

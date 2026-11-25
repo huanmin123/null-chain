@@ -1,6 +1,6 @@
 package com.gitee.huanminabc.test.nullchain.leaf.http.sse;
 
-import com.alibaba.fastjson.JSONObject;
+import com.alibaba.fastjson2.JSONObject;
 import com.gitee.huanminabc.nullchain.Null;
 import com.gitee.huanminabc.nullchain.enums.OkHttpPostEnum;
 import com.gitee.huanminabc.nullchain.leaf.http.sse.EventMessage;

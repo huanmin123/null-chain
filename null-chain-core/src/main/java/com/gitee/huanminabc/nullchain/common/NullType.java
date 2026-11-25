@@ -151,50 +151,38 @@ public class NullType {
         if (types == null) {
             throw new NullChainException("types 不能为空");
         }
-        int minLen;
-        if (objects.length < length) {
-            //表示用户啥也没输入, 但是类型中是否有默认值
-            for (int i = 0; i < types.size(); i++) {
-                NullTypeInfo nullTypeInfo = types.get(i);
-                if (nullTypeInfo != null && nullTypeInfo.getAs() != null && nullTypeInfo.getDefaultValue() != null) {
-                    context.put(nullTypeInfo.getAs(), nullTypeInfo.getDefaultValue());
-                }
+        if (objects == null) {
+            throw new NullChainException("参数不能为null");
+        }
+        int provided = Math.min(objects.length, types.size());
+        for (int i = 0; i < provided; i++) {
+            NullTypeInfo nullTypeInfo = types.get(i);
+            if (!checkType(objects[i], nullTypeInfo)) {
+                String expected = nullTypeInfo == null ? "null" : Arrays.toString(nullTypeInfo.getTypes());
+                String actual = objects[i] == null ? "null" : objects[i].getClass().getName();
+                throw new NullChainException("参数类型不符合要求,第{}个参数类型不符合,期望类型为:{}, 你的类型是:{}",
+                        i + 1, expected, actual);
             }
-            //如果添加了内容那么之间返回
-            if (!context.isEmpty()) {
-                return;
-            }
-            throw new NullChainException("参数长度不符合要求,期望长度为" + length);
-        } else {
-            //如果参数大于types的长度,多余的参数不做校验
-            minLen = Math.min(objects.length, types.size());
-            //如果minLen大于objects的长度,那么就表示参数不符合要求
-            if (minLen > objects.length) {
-                throw new NullChainException("参数长度不符合要求,最小期望长度为:{},你的长度为:{}" ,minLen, objects.length);
-            }
-            for (int i = 0; i < minLen; i++) {
-                NullTypeInfo nullTypeInfo = types.get(i);
-                if (checkType(objects[i], nullTypeInfo) ) {
-                    //如果有别名,那么就放入上下文
-                    if (nullTypeInfo.getAs() != null){
-                        context.put(nullTypeInfo.getAs(), objects[i]);
-                    }
-                } else {
-                    throw new NullChainException("参数类型不符合要求,第{}个参数类型不符合,期望类型为:{}, 你的类型是:{}" , i+1 ,Arrays.toString(nullTypeInfo.getTypes()), objects[i].getClass());
-                }
+            //如果有别名,那么就放入上下文
+            if (nullTypeInfo != null && nullTypeInfo.getAs() != null) {
+                context.put(nullTypeInfo.getAs(), objects[i]);
             }
         }
 
-        //如果最小参数大于types的长度,那么就表示objects或者types有多余的部分, 不在校验和取值的范围内
-        if (minLen >= types.size()) {
-            return;
-        }
-        //找找多余的部分是否有默认值
-        for (int i = minLen; i < types.size(); i++) {
+        //缺失位置：有默认值补默认值，必填位置直接报错
+        for (int i = provided; i < types.size(); i++) {
             NullTypeInfo nullTypeInfo = types.get(i);
             if (nullTypeInfo != null && nullTypeInfo.getAs() != null && nullTypeInfo.getDefaultValue() != null) {
                 context.put(nullTypeInfo.getAs(), nullTypeInfo.getDefaultValue());
+            } else if (i < length) {
+                String expected = nullTypeInfo == null ? "null" : Arrays.toString(nullTypeInfo.getTypes());
+                throw new NullChainException("缺少必填参数,第{}个参数,期望类型为:{}", i + 1, expected);
             }
+        }
+
+        //类型定义比最小长度短时，缺失的位置没有声明，按缺必填处理
+        if (types.size() < length) {
+            throw new NullChainException("参数长度不符合要求,期望最小长度为:{},类型定义长度为:{}", length, types.size());
         }
     }
 
@@ -217,7 +205,12 @@ public class NullType {
         if (nullTypeInfo == null) {
             return false;
         }
-        for (Class<?> aClass : nullTypeInfo.getTypes()) {
+        Class<?>[] declaredTypes = nullTypeInfo.getTypes();
+        if (object == null) {
+            // 未声明类型约束的占位接受 null；受类型约束的显式 null 直接报参数错误
+            return declaredTypes == null || declaredTypes.length == 0;
+        }
+        for (Class<?> aClass : declaredTypes) {
             if (aClass.isInstance(object)) {
                 return true;
             }

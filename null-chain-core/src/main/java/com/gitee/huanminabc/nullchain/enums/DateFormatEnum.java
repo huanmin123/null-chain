@@ -121,6 +121,20 @@ public enum DateFormatEnum {
 
     //自动识别日期格式并且转换
     public static Date parseDate(String input) {
+        ParsedDate parsed = parseDateWithFormat(input);
+        return parsed == null ? null : parsed.getDate();
+    }
+
+    /**
+     * 一次识别并解析日期字符串，同时返回识别出的格式，供回写时复用。
+     *
+     * @param input 日期字符串
+     * @return 解析结果；无法识别或属于 10/13 位时间戳时返回 null
+     */
+    public static ParsedDate parseDateWithFormat(String input) {
+        if (input == null) {
+            return null;
+        }
         //10和13位存数字的字符串 这里特殊处理,在数字匹配中没有10和13位的数字
         if (isPositiveNumeric(input) && (input.length() == 10 || input.length() == 13)) {
             return null;
@@ -128,7 +142,7 @@ public enum DateFormatEnum {
         try {
             DateFormatEnum patternLen = lengthMap.get(input.length());
             if (patternLen != null) {
-                return new SimpleDateFormat(patternLen.value).parse(input);
+                return new ParsedDate(patternLen, new SimpleDateFormat(patternLen.value).parse(input));
             }
 
         } catch (ParseException ignore) {
@@ -137,7 +151,7 @@ public enum DateFormatEnum {
         try {
             DateFormatEnum numPatternLen = numLengthMap.get(input.length());
             if (numPatternLen != null) {
-                return new SimpleDateFormat(numPatternLen.value).parse(input);
+                return new ParsedDate(numPatternLen, new SimpleDateFormat(numPatternLen.value).parse(input));
             }
         } catch (ParseException ignore) {
 
@@ -145,7 +159,7 @@ public enum DateFormatEnum {
 
         for (DateFormatEnum pattern : datePatterns) {
             try {
-                return new SimpleDateFormat(pattern.value).parse(input);
+                return new ParsedDate(pattern, new SimpleDateFormat(pattern.value).parse(input));
             } catch (ParseException e) {
                 // ignore
             }
@@ -157,7 +171,7 @@ public enum DateFormatEnum {
                 if (!input.startsWith(getYear())) {
                     return null;
                 }
-                return parse;
+                return new ParsedDate(pattern, parse);
             } catch (ParseException e) {
                 // ignore
             }
@@ -167,50 +181,29 @@ public enum DateFormatEnum {
 
     //自动识别日期格式返回枚举
     public static DateFormatEnum parseDateToEnum(String input) {
-        //10和13位存数字的字符串 这里特殊处理,在数字匹配中没有10和13位的数字
-        if (isPositiveNumeric(input) && (input.length() == 10 || input.length() == 13)) {
-            return null;
-        }
-        try {
-            DateFormatEnum patternLen = lengthMap.get(input.length());
-            if (patternLen != null) {
-                new SimpleDateFormat(patternLen.value).parse(input);
-                return patternLen;
-            }
+        ParsedDate parsed = parseDateWithFormat(input);
+        return parsed == null ? null : parsed.getFormat();
+    }
 
-        } catch (ParseException ignore) {
+    /**
+     * 日期字符串的识别与解析结果。
+     */
+    public static final class ParsedDate {
+        private final DateFormatEnum format;
+        private final Date date;
 
-        }
-
-        try {
-            DateFormatEnum numPatternLen = numLengthMap.get(input.length());
-            if (numPatternLen != null) {
-                new SimpleDateFormat(numPatternLen.value).parse(input);
-                return numPatternLen;
-            }
-        } catch (ParseException ignore) {
+        ParsedDate(DateFormatEnum format, Date date) {
+            this.format = format;
+            this.date = date;
         }
 
+        public DateFormatEnum getFormat() {
+            return format;
+        }
 
-        for (DateFormatEnum pattern : datePatterns) {
-            try {
-                new SimpleDateFormat(pattern.value).parse(input);
-                return pattern;
-            } catch (ParseException ignore) {
-            }
+        public Date getDate() {
+            return date;
         }
-        for (DateFormatEnum pattern : numDatePatterns) {
-            try {
-                new SimpleDateFormat(pattern.value).parse(input);
-                //开头年开头匹配 ,不符合, 这种属于错误数据
-                if (!input.startsWith(getYear())) {
-                    return null;
-                }
-                return pattern;
-            } catch (ParseException ignore) {
-            }
-        }
-        return null;
     }
 
     //判断是否是正数字

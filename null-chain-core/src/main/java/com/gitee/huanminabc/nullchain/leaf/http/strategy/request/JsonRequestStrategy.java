@@ -1,7 +1,6 @@
 package com.gitee.huanminabc.nullchain.leaf.http.strategy.request;
 
-import com.alibaba.fastjson.JSON;
-import com.alibaba.fastjson.serializer.SerializerFeature;
+import com.alibaba.fastjson2.JSON;
 import com.gitee.huanminabc.nullchain.common.function.TransienceUtil;
 import com.gitee.huanminabc.nullchain.enums.OkHttpPostEnum;
 import com.gitee.huanminabc.nullchain.leaf.http.OkHttpBuild;
@@ -59,7 +58,7 @@ public class JsonRequestStrategy implements RequestStrategy {
         try {
             //如何是map包括JSONObject
             if (requestData instanceof Map || requestData instanceof Collection) {
-                return JSON.toJSONString(requestData, SerializerFeature.DisableCircularReferenceDetect);
+                return JSON.toJSONString(requestData);
             }
 
             if (requestData instanceof CharSequence ||
@@ -107,7 +106,7 @@ public class JsonRequestStrategy implements RequestStrategy {
             }
 
             // 序列化为JSON字符串, 忽略循环引用加快速度
-            return JSON.toJSONString(jsonMap, SerializerFeature.DisableCircularReferenceDetect);
+            return JSON.toJSONString(jsonMap);
 
         } catch (Exception e) {
             throw new RuntimeException("构建JSON请求体失败", e);

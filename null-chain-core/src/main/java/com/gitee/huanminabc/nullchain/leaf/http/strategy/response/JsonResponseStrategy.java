@@ -1,6 +1,6 @@
 package com.gitee.huanminabc.nullchain.leaf.http.strategy.response;
 
-import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson2.JSON;
 import com.gitee.huanminabc.jcommon.str.StringUtil;
 import com.gitee.huanminabc.nullchain.Null;
 import com.gitee.huanminabc.nullchain.enums.OkHttpResponseEnum;
@@ -28,8 +28,9 @@ public class JsonResponseStrategy implements ResponseStrategy {
         Class<Object> clazz = (Class<Object>) params[0];
         
         // 先获取字符串响应
-        String str = (String) OkHttpBuild.retry(url, retryCount, retryInterval, () -> {
+        String str = (String) OkHttpBuild.retry(url, request, retryCount, retryInterval, () -> {
             try (Response response = okHttpClient.newCall(request.build()).execute()) {
+                OkHttpBuild.checkResponseStatus(response);
                 if (response.body() == null) {
                     return null;
                 }

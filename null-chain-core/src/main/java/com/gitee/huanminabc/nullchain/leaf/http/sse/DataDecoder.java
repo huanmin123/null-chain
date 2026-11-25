@@ -1,7 +1,7 @@
 package com.gitee.huanminabc.nullchain.leaf.http.sse;
 
-import com.alibaba.fastjson.JSON;
-import com.alibaba.fastjson.JSONObject;
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.JSONObject;
 
 /**
  * SSE 数据解码器接口

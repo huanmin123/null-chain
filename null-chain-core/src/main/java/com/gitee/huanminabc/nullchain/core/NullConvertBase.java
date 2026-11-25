@@ -1,8 +1,7 @@
 package com.gitee.huanminabc.nullchain.core;
 
-import com.alibaba.fastjson.JSON;
+import com.alibaba.fastjson2.JSON;
 import com.gitee.huanminabc.jcommon.reflect.BeanCopyUtil;
-import com.gitee.huanminabc.jcommon.reflect.LambdaUtil;
 import com.gitee.huanminabc.nullchain.Null;
 import com.gitee.huanminabc.nullchain.common.*;
 import com.gitee.huanminabc.nullchain.common.function.NullFun;
@@ -11,6 +10,9 @@ import com.gitee.huanminabc.nullchain.enums.DateFormatEnum;
 import com.gitee.huanminabc.nullchain.enums.DateOffsetEnum;
 import com.gitee.huanminabc.nullchain.enums.TimeEnum;
 import static com.gitee.huanminabc.nullchain.common.NullLog.*;
+
+import java.lang.reflect.Method;
+import java.lang.reflect.Modifier;
 
 /**
  * Null类型转换基础实现类 - 提供类型转换、JSON、日期、复制等功能
@@ -25,6 +27,10 @@ import static com.gitee.huanminabc.nullchain.common.NullLog.*;
  */
 public class NullConvertBase<T> extends NullWorkFlowBase<T> implements NullConvert<T> {
 
+    /**
+     * 与 1.1.10/1.1.11 发布版本的自动生成值保持一致，保证旧结果快照可读取。
+     */
+    private static final long serialVersionUID = 4501419454131687603L;
 
     public NullConvertBase(StringBuilder linkLog, NullTaskList taskList) {
         super(linkLog,taskList);
@@ -32,7 +38,8 @@ public class NullConvertBase<T> extends NullWorkFlowBase<T> implements NullConve
 
     @Override
     public <U> NullChain<U> type(Class<U> uClass) {
-        this.taskList.add((value)->{
+        NullChainBase<U> next = forkChain();
+        next.taskList.add((value)->{
             if (uClass == null) {
                 throw new NullChainException(linkLog.append(TYPE_Q).append(TYPE_CLASS_NULL).toString());
             }
@@ -44,13 +51,14 @@ public class NullConvertBase<T> extends NullWorkFlowBase<T> implements NullConve
                 throw new NullChainException(linkLog.toString());
             }
         });
-        return  NullBuild.busy(this);
+        return next;
 
     }
 
     @Override
     public <U> NullChain<U> type(U uClass) {
-        this.taskList.add((value)->{
+        NullChainBase<U> next = forkChain();
+        next.taskList.add((value)->{
             if (uClass == null) {
                 throw new NullChainException(linkLog.append(TYPE_Q).append(TYPE_CLASS_NULL).toString());
             }
@@ -65,12 +73,13 @@ public class NullConvertBase<T> extends NullWorkFlowBase<T> implements NullConve
                 throw new NullChainException(linkLog.toString());
             }
         });
-        return  NullBuild.busy(this);
+        return next;
     }
 
     @Override
     public NullChain<String> json() {
-        this.taskList.add((value)->{
+        NullChainBase<String> next = forkChain();
+        next.taskList.add((value)->{
             //如果是字符串直接返回
             if (value instanceof String) {
                 linkLog.append(JSON_ARROW);
@@ -102,12 +111,13 @@ public class NullConvertBase<T> extends NullWorkFlowBase<T> implements NullConve
                 throw NullReflectionKit.addRunErrorMessage(e, linkLog);
             }
         });
-        return NullBuild.busy(this);
+        return next;
     }
 
     @Override
     public <U> NullChain<U> fromJson(Class<U> uClass) {
-        this.taskList.add((value)->{
+        NullChainBase<U> next = forkChain();
+        next.taskList.add((value)->{
             if (uClass == null) {
                 throw new NullChainException(linkLog.append(JSON_Q).append(uClass).append(" 不是字符串").toString());
             }
@@ -125,7 +135,7 @@ public class NullConvertBase<T> extends NullWorkFlowBase<T> implements NullConve
                 throw NullReflectionKit.addRunErrorMessage(e, linkLog);
             }
         });
-        return NullBuild.busy(this);
+        return next;
     }
 
     @Override
@@ -136,7 +146,8 @@ public class NullConvertBase<T> extends NullWorkFlowBase<T> implements NullConve
 
     @Override
     public NullChain<String> dateFormat(DateFormatEnum dateFormatEnum) {
-        this.taskList.add((value)->{
+        NullChainBase<String> next = forkChain();
+        next.taskList.add((value)->{
             String string;
             try {
                 string = NullDateFormat.toString(value, dateFormatEnum);
@@ -151,12 +162,13 @@ public class NullConvertBase<T> extends NullWorkFlowBase<T> implements NullConve
             linkLog.append(DATE_FORMAT_ARROW);
             return NullBuild.noEmpty(string);
         });
-        return NullBuild.busy(this);
+        return next;
     }
 
     @Override
     public NullChain<T> dateOffset(DateOffsetEnum offsetEnum, int num, TimeEnum timeEnum) {
-        this.taskList.add((value)->{
+        NullChainBase<T> next = forkChain();
+        next.taskList.add((value)->{
             T t;
             try {
                 t = NullDateFormat.dateOffset((T)value, offsetEnum, num, timeEnum);
@@ -171,7 +183,7 @@ public class NullConvertBase<T> extends NullWorkFlowBase<T> implements NullConve
             linkLog.append(DATE_OFFSET_ARROW);
             return NullBuild.noEmpty(t);
         });
-        return NullBuild.busy(this);
+        return next;
     }
 
     @Override
@@ -181,7 +193,8 @@ public class NullConvertBase<T> extends NullWorkFlowBase<T> implements NullConve
 
     @Override
     public NullChain<Integer> dateCompare(Object date) {
-        this.taskList.add((value)->{
+        NullChainBase<Integer> next = forkChain();
+        next.taskList.add((value)->{
             Integer compare;
             try {
                 compare = NullDateFormat.dateCompare(value, date);
@@ -196,12 +209,13 @@ public class NullConvertBase<T> extends NullWorkFlowBase<T> implements NullConve
             linkLog.append(DATE_COMPARE_ARROW);
             return NullBuild.noEmpty(compare);
         });
-        return NullBuild.busy(this);
+        return next;
     }
 
     @Override
     public NullChain<Long> dateBetween(Object date, TimeEnum timeEnum) {
-        this.taskList.add((value)->{
+        NullChainBase<Long> next = forkChain();
+        next.taskList.add((value)->{
             Long between;
             try {
                 between = NullDateFormat.dateBetween(value, date, timeEnum);
@@ -216,12 +230,13 @@ public class NullConvertBase<T> extends NullWorkFlowBase<T> implements NullConve
             linkLog.append(DATE_BETWEEN_ARROW);
             return NullBuild.noEmpty(between);
         });
-        return NullBuild.busy(this);
+        return next;
     }
 
     @Override
     public NullChain<T> copy() {
-        this.taskList.add((value)->{
+        NullChainBase<T> next = forkChain();
+        next.taskList.add((value)->{
             try {
                 linkLog.append(COPY_ARROW);
                 return NullBuild.noEmpty(BeanCopyUtil.copy(value));
@@ -230,12 +245,13 @@ public class NullConvertBase<T> extends NullWorkFlowBase<T> implements NullConve
                 throw NullReflectionKit.addRunErrorMessage(e, linkLog);
             }
         });
-        return NullBuild.busy(this);
+        return next;
     }
 
     @Override
     public NullChain<T> deepCopy() {
-        this.taskList.add((value)->{
+        NullChainBase<T> next = forkChain();
+        next.taskList.add((value)->{
             try {
                 linkLog.append(DEEP_COPY_ARROW);
                 return NullBuild.noEmpty(BeanCopyUtil.deepCopy(value));
@@ -244,13 +260,14 @@ public class NullConvertBase<T> extends NullWorkFlowBase<T> implements NullConve
                 throw NullReflectionKit.addRunErrorMessage(e, linkLog);
             }
         });
-        return NullBuild.busy(this);
+        return next;
     }
 
     @SafeVarargs
     @Override
     public final <U> NullChain<T> pick(NullFun<? super T, ? extends U>... mapper) {
-        this.taskList.add((value)->{
+        NullChainBase<T> next = forkChain();
+        next.taskList.add((value)->{
             if (Null.is(mapper)) {
                 throw new NullChainException(linkLog.append(PICK_PARAM_NULL).toString());
             }
@@ -260,12 +277,13 @@ public class NullConvertBase<T> extends NullWorkFlowBase<T> implements NullConve
                     U apply = function.apply((T)value);
                     //跳过空值
                     if (Null.non(apply)) {
-                        String field = LambdaUtil.getFieldName(function);
+                        String field = NullLambdaKit.getFieldName(function);
                         //添加set方法
                         String firstLetter = field.substring(0, 1).toUpperCase();    //将属性的首字母转换为大写
                         String setMethodName = "set" + firstLetter + field.substring(1);
-                        //获取方法对象,将值设置进去
-                        object.getClass().getMethod(setMethodName, apply.getClass()).invoke(object, apply);
+                        // 获取方法对象,将值设置进去；兼容 int 等基础类型 setter
+                        Method setter = findSetter(object.getClass(), setMethodName, apply.getClass());
+                        setter.invoke(object, apply);
                     }
                 }
                 linkLog.append(PICK_ARROW);
@@ -275,7 +293,76 @@ public class NullConvertBase<T> extends NullWorkFlowBase<T> implements NullConve
                 throw NullReflectionKit.addRunErrorMessage(e, linkLog);
             }
         });
-        return NullBuild.busy(this);
+        return next;
+    }
+
+    /**
+     * 查找匹配字段值的 setter：优先精确参数类型，其次基础类型包装，最后可赋值类型。
+     *
+     * @param type     目标类型
+     * @param name     方法名
+     * @param valueType 值类型
+     * @return 匹配的 setter
+     * @throws NoSuchMethodException 没有匹配的 setter
+     */
+    private static Method findSetter(Class<?> type, String name, Class<?> valueType) throws NoSuchMethodException {
+        Method primitiveMatch = null;
+        Method assignableMatch = null;
+        for (Method method : type.getMethods()) {
+            if (!method.getName().equals(name) || method.getParameterCount() != 1
+                    || Modifier.isStatic(method.getModifiers()) || method.isBridge()) {
+                continue;
+            }
+            Class<?> parameterType = method.getParameterTypes()[0];
+            if (parameterType == valueType) {
+                return method;
+            }
+            if (parameterType.isPrimitive()) {
+                if (wrapperType(parameterType) == valueType && primitiveMatch == null) {
+                    primitiveMatch = method;
+                }
+            } else if (parameterType.isAssignableFrom(valueType) && assignableMatch == null) {
+                assignableMatch = method;
+            }
+        }
+        if (primitiveMatch != null) {
+            return primitiveMatch;
+        }
+        if (assignableMatch != null) {
+            return assignableMatch;
+        }
+        throw new NoSuchMethodException(type.getName() + "." + name + "(" + valueType.getName() + ")");
+    }
+
+    /**
+     * 返回基础类型对应的包装类型。
+     */
+    private static Class<?> wrapperType(Class<?> primitiveType) {
+        if (primitiveType == int.class) {
+            return Integer.class;
+        }
+        if (primitiveType == long.class) {
+            return Long.class;
+        }
+        if (primitiveType == double.class) {
+            return Double.class;
+        }
+        if (primitiveType == float.class) {
+            return Float.class;
+        }
+        if (primitiveType == short.class) {
+            return Short.class;
+        }
+        if (primitiveType == byte.class) {
+            return Byte.class;
+        }
+        if (primitiveType == char.class) {
+            return Character.class;
+        }
+        if (primitiveType == boolean.class) {
+            return Boolean.class;
+        }
+        return primitiveType;
     }
 
 }

@@ -1,8 +1,6 @@
 package com.gitee.huanminabc.nullchain.common;
 
-import com.gitee.huanminabc.jcommon.reflect.FieldUtil;
 import lombok.extern.slf4j.Slf4j;
-import java.lang.reflect.Field;
 
 /**
  * Null链运行时异常类 - 提供链式操作的运行时异常
@@ -37,6 +35,14 @@ import java.lang.reflect.Field;
 @Slf4j
 public class NullChainException extends RuntimeException {
 
+    private static final long serialVersionUID = 1L;
+
+    /**
+     * 链路诊断信息。独立保存，避免在 JDK 17 等版本通过反射修改
+     * Throwable.detailMessage 时触发 InaccessibleObjectException。
+     */
+    private String diagnosticMessage;
+
     public NullChainException() {
     }
 
@@ -63,14 +69,35 @@ public class NullChainException extends RuntimeException {
 
     //设置message
     public void setMessage(String message, Object... args) {
-        String format = String.format(message.replaceAll("\\{\\s*}", "%s"), args);
-        Class<? extends NullChainException> aClass = this.getClass();
-        //添加detailMessage
-        try {
-            Field detailMessage = FieldUtil.getField(aClass, "detailMessage");
-            detailMessage.setAccessible(true);
-            detailMessage.set(this, format);
-        } catch (IllegalAccessException  ignored) {}
+        this.diagnosticMessage = String.format(message.replaceAll("\\{\\s*}", "%s"), args);
+    }
+
+    /**
+     * 追加链路诊断信息，不覆盖异常原有消息。
+     *
+     * @param diagnostic 诊断信息
+     */
+    public void appendDiagnostic(String diagnostic) {
+        if (diagnostic == null || diagnostic.isEmpty()) {
+            return;
+        }
+        if (this.diagnosticMessage == null || this.diagnosticMessage.isEmpty()) {
+            this.diagnosticMessage = diagnostic;
+        } else {
+            this.diagnosticMessage = this.diagnosticMessage + " " + diagnostic;
+        }
+    }
+
+    @Override
+    public String getMessage() {
+        String message = super.getMessage();
+        if (diagnosticMessage == null || diagnosticMessage.isEmpty()) {
+            return message;
+        }
+        if (message == null || message.isEmpty()) {
+            return diagnosticMessage;
+        }
+        return diagnosticMessage + " " + message;
     }
 
     public void setMessage(Throwable e, String message, Object... args) {

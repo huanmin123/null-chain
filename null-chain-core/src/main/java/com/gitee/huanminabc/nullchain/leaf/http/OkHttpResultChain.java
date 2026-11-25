@@ -1,6 +1,6 @@
 package com.gitee.huanminabc.nullchain.leaf.http;
 
-import com.alibaba.fastjson.JSONObject;
+import com.alibaba.fastjson2.JSONObject;
 import com.gitee.huanminabc.nullchain.core.NullChain;
 import com.gitee.huanminabc.nullchain.leaf.http.sse.DataDecoder;
 import com.gitee.huanminabc.nullchain.leaf.http.sse.EventMessage;
@@ -185,7 +185,7 @@ public interface OkHttpResultChain {
      * @example
      * <pre>{@code
      * // 使用 JSON 解码器
-     * import com.alibaba.fastjson.JSONObject;
+     * import com.alibaba.fastjson2.JSONObject;
      * import com.gitee.huanminabc.nullchain.leaf.http.sse.DataDecoder;
      * 
      * Null.ofHttp("https://api.example.com/sse")

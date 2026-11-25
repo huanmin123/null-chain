@@ -1,6 +1,6 @@
 package com.gitee.huanminabc.nullchain.leaf.http;
 
-import com.alibaba.fastjson.JSONObject;
+import com.alibaba.fastjson2.JSONObject;
 import com.gitee.huanminabc.jcommon.multithreading.executor.ThreadFactoryUtil;
 import com.gitee.huanminabc.jcommon.str.StringUtil;
 import com.gitee.huanminabc.nullchain.Null;
@@ -327,7 +327,8 @@ public class OkHttpBase<T> extends NullKernelAbstract implements OkHttp<T> {
                 Request.Builder requestBuilder = new Request.Builder().url(url);
                 // 使用策略模式构建请求体（会自动提取并添加请求头）
                 RequestBody requestBody = OkHttpBuild.requestBodyHandel(type, preValue, requestBuilder);
-                request = requestBuilder.post(requestBody);
+                // POST 不是幂等方法，禁止 OkHttp 在连接恢复时自动重放已构造的请求体
+                request = requestBuilder.post(OkHttpBuild.oneShotRequestBody(requestBody));
                 linkLog.append(HTTP_POST_ARROW);
             } catch (Exception e) {
                 linkLog.append(HTTP_POST_Q).append(e.getMessage());
@@ -378,6 +379,15 @@ public class OkHttpBase<T> extends NullKernelAbstract implements OkHttp<T> {
 
 
     /**
+     * 保留非 2xx 状态异常的类型和信息，同时追加链式诊断。
+     */
+    private HttpStatusException rethrowHttpFailure(HttpStatusException error, String prefix) {
+        linkLog.append(prefix).append(error.getMessage());
+        error.appendDiagnostic(linkLog.toString());
+        return error;
+    }
+
+    /**
      * 下载文件到指定路径
      *
      * @param filePath 下载内容存储的路径
@@ -396,6 +406,8 @@ public class OkHttpBase<T> extends NullKernelAbstract implements OkHttp<T> {
                         retryCount, retryInterval, filePath);
                 linkLog.append(HTTP_DOWNLOAD_FILE_ARROW);
                 return NullBuild.noEmpty(result);
+            } catch (HttpStatusException e) {
+                throw rethrowHttpFailure(e, HTTP_DOWNLOAD_FILE_Q);
             } catch (Exception e) {
                 linkLog.append(HTTP_DOWNLOAD_FILE_Q).append(e.getMessage());
                 throw new NullChainException(linkLog.toString());
@@ -423,6 +435,8 @@ public class OkHttpBase<T> extends NullKernelAbstract implements OkHttp<T> {
                 }
                 linkLog.append(HTTP_TO_BYTES_ARROW);
                 return NullBuild.noEmpty(bytes);
+            } catch (HttpStatusException e) {
+                throw rethrowHttpFailure(e, HTTP_TO_BYTES_Q);
             } catch (Exception e) {
                 linkLog.append(HTTP_TO_BYTES_Q).append(e.getMessage());
                 throw new NullChainException(linkLog.toString());
@@ -450,6 +464,8 @@ public class OkHttpBase<T> extends NullKernelAbstract implements OkHttp<T> {
                 }
                 linkLog.append(HTTP_TO_INPUTSTREAM_ARROW);
                 return NullBuild.noEmpty(inputStream);
+            } catch (HttpStatusException e) {
+                throw rethrowHttpFailure(e, HTTP_TO_INPUTSTREAM_Q);
             } catch (Exception e) {
                 linkLog.append(HTTP_TO_INPUTSTREAM_Q).append(e.getMessage());
                 throw new NullChainException(linkLog.toString());
@@ -476,6 +492,8 @@ public class OkHttpBase<T> extends NullKernelAbstract implements OkHttp<T> {
                 }
                 linkLog.append(HTTP_TO_STR_ARROW);
                 return NullBuild.noEmpty(str);
+            } catch (HttpStatusException e) {
+                throw rethrowHttpFailure(e, HTTP_TO_STR_Q);
             } catch (Exception e) {
                 linkLog.append(HTTP_TO_STR_Q).append(e.getMessage());
                 throw new NullChainException(linkLog.toString());
@@ -505,6 +523,10 @@ public class OkHttpBase<T> extends NullKernelAbstract implements OkHttp<T> {
                 }
                 linkLog.append(HTTP_TO_STR_ARROW).append("->toJson(").append(clazz.getSimpleName()).append(")");
                 return NullBuild.noEmpty(result);
+            } catch (HttpStatusException e) {
+                linkLog.append(HTTP_TO_STR_Q).append("转换为").append(clazz.getSimpleName()).append("失败:").append(e.getMessage());
+                e.appendDiagnostic(linkLog.toString());
+                throw e;
             } catch (Exception e) {
                 linkLog.append(HTTP_TO_STR_Q).append("转换为").append(clazz.getSimpleName()).append("失败:").append(e.getMessage());
                 throw new NullChainException(linkLog.toString());

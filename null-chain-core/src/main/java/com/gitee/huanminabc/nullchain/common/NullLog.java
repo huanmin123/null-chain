@@ -62,6 +62,7 @@ public final class NullLog {
     public static final String NFTASK_ARROW = "nfTask->";
 
     public static final String NFTASKS_Q = "nfTasks? ";
+    public static final String NFTASKS_ARROW = "nfTasks->";
 
     // date leaf
     public static final String DATE_FORMAT_Q = "dateFormat? ";
@@ -271,6 +272,7 @@ public final class NullLog {
     // collect
     public static final String NULL_COLLECT_GET_Q = "NullCollect.get?";
     public static final String NULL_COLLECT_GET_ARROW = "NullCollect.get->";
+    public static final String NULL_COLLECT_AMBIGUOUS = "NullCollect.get 类型不唯一";
 
     // kernel abstract
     public static final String SERIALIZE_NULL_VALUE = "{} 序列化时发现值是空的";

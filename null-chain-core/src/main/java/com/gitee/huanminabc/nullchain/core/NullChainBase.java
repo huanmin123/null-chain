@@ -32,13 +32,19 @@ import java.util.function.Supplier;
 @Slf4j
 public class NullChainBase<T> extends NullConvertBase<T> implements NullChain<T> {
 
+    /**
+     * 与 1.1.10/1.1.11 发布版本的自动生成值保持一致，保证旧结果快照可读取。
+     */
+    private static final long serialVersionUID = -6242237705777061084L;
+
     public NullChainBase(StringBuilder linkLog, NullTaskList taskList) {
         super(linkLog,taskList);
     }
 
     @Override
     public <U> NullChain<T> of(NullFun<? super T, ? extends U> function) {
-        this.taskList.add((value)->{
+        NullChainBase<T> next = forkChain();
+        next.taskList.add((value)->{
             if (function == null) {
                 throw new NullChainException(linkLog.append(CHAIN_OF_PARAM_NULL).toString());
             }
@@ -55,12 +61,13 @@ public class NullChainBase<T> extends NullConvertBase<T> implements NullChain<T>
                 throw NullReflectionKit.addRunErrorMessage(e, linkLog);
             }
         });
-        return  NullBuild.busy(this);
+        return next;
     }
 
     @Override
     public NullChain<T> ifGo(Predicate<? super T> predicate) {
-        this.taskList.add((value)->{
+        NullChainBase<T> next = forkChain();
+        next.taskList.add((value)->{
             if (predicate == null) {
                 throw new NullChainException(linkLog.append(CHAIN_IFGO_PARAM_NULL).toString());
             }
@@ -77,12 +84,13 @@ public class NullChainBase<T> extends NullConvertBase<T> implements NullChain<T>
                 throw NullReflectionKit.addRunErrorMessage(e, linkLog);
             }
         });
-        return  NullBuild.busy(this);
+        return next;
     }
 
     @Override
     public NullChain<T> ifNeGo(Predicate<? super T> predicate) {
-        this.taskList.add((value)->{
+        NullChainBase<T> next = forkChain();
+        next.taskList.add((value)->{
             if (predicate == null) {
                 throw new NullChainException(linkLog.append(CHAIN_IFNEGO_PARAM_NULL).toString());
             }
@@ -99,12 +107,13 @@ public class NullChainBase<T> extends NullConvertBase<T> implements NullChain<T>
                 throw NullReflectionKit.addRunErrorMessage(e, linkLog);
             }
         });
-        return  NullBuild.busy(this);
+        return next;
     }
 
     @Override
     public <U> NullChain<T> eq(NullFun<? super T, ? extends U> function, U other) {
-        this.taskList.add((value) -> {
+        NullChainBase<T> next = forkChain();
+        next.taskList.add((value) -> {
             if (function == null) {
                 throw new NullChainException(linkLog.append(CHAIN_EQ_PARAM_NULL).toString());
             }
@@ -121,12 +130,13 @@ public class NullChainBase<T> extends NullConvertBase<T> implements NullChain<T>
                 throw NullReflectionKit.addRunErrorMessage(e, linkLog);
             }
         });
-        return NullBuild.busy(this);
+        return next;
     }
 
     @Override
     public <U> NullChain<T> isNull(NullFun<? super T, ? extends U> function) {
-        this.taskList.add((value) -> {
+        NullChainBase<T> next = forkChain();
+        next.taskList.add((value) -> {
             if (value == null) {
                 return NullBuild.empty();
             }
@@ -146,7 +156,7 @@ public class NullChainBase<T> extends NullConvertBase<T> implements NullChain<T>
                 throw NullReflectionKit.addRunErrorMessage(e, linkLog);
             }
         });
-        return NullBuild.busy(this);
+        return next;
     }
 
 
@@ -154,7 +164,8 @@ public class NullChainBase<T> extends NullConvertBase<T> implements NullChain<T>
 
     @Override
     public NullChain<T> then(Runnable function) {
-        this.taskList.add((value)->{
+        NullChainBase<T> next = forkChain();
+        next.taskList.add((value)->{
             if (function == null) {
                 throw new NullChainException(linkLog.append(CHAIN_THEN_PARAM_NULL).toString());
             }
@@ -167,12 +178,13 @@ public class NullChainBase<T> extends NullConvertBase<T> implements NullChain<T>
                 throw NullReflectionKit.addRunErrorMessage(e, linkLog);
             }
         });
-        return  NullBuild.busy(this);
+        return next;
     }
 
     @Override
     public NullChain<T> peek(Consumer<? super T> function) {
-        this.taskList.add((value)->{
+        NullChainBase<T> next = forkChain();
+        next.taskList.add((value)->{
             if (function == null) {
                 throw new NullChainException(linkLog.append(CHAIN_THEN_PARAM_NULL).toString());
             }
@@ -185,14 +197,15 @@ public class NullChainBase<T> extends NullConvertBase<T> implements NullChain<T>
                 throw NullReflectionKit.addRunErrorMessage(e, linkLog);
             }
         });
-        return  NullBuild.busy(this);
+        return next;
 
     }
 
 
     @Override
     public <U> NullChain<U> map(NullFun<? super T, ? extends U> function) {
-        this.taskList.add((value)->{
+        NullChainBase<U> next = forkChain();
+        next.taskList.add((value)->{
             if (function == null) {
                 throw new NullChainException(linkLog.append(CHAIN_MAP_PARAM_NULL).toString());
             }
@@ -209,12 +222,13 @@ public class NullChainBase<T> extends NullConvertBase<T> implements NullChain<T>
                 throw NullReflectionKit.addRunErrorMessage(e, linkLog);
             }
         });
-        return  NullBuild.busy(this);
+        return next;
 
     }
     @Override
     public < R, V> NullChain<R> map(BiFunction<T, V, R> biFunction, V key) {
-        this.taskList.add((value)->{
+        NullChainBase<R> next = forkChain();
+        next.taskList.add((value)->{
             if (biFunction == null) {
                 throw new NullChainException(linkLog.append(CHAIN_MAP_PARAM_NULL).toString());
             }
@@ -232,7 +246,7 @@ public class NullChainBase<T> extends NullConvertBase<T> implements NullChain<T>
                 throw NullReflectionKit.addRunErrorMessage(e, linkLog);
             }
         });
-        return  NullBuild.busy(this);
+        return next;
 
     }
 
@@ -241,7 +255,8 @@ public class NullChainBase<T> extends NullConvertBase<T> implements NullChain<T>
 
     @Override
     public <U> NullChain<U> flatChain(NullFun<? super T, ? extends NullChain<U>> function) {
-        this.taskList.add((value)->{
+        NullChainBase<U> next = forkChain();
+        next.taskList.add((value)->{
             if (function == null) {
                 throw new NullChainException(linkLog.append(CHAIN_FLATCHAIN_PARAM_NULL).toString());
             }
@@ -258,13 +273,14 @@ public class NullChainBase<T> extends NullConvertBase<T> implements NullChain<T>
                 throw NullReflectionKit.addRunErrorMessage(e, linkLog);
             }
         });
-        return  NullBuild.busy(this);
+        return next;
 
     }
 
     @Override
     public <U> NullChain<U> flatOptional(NullFun<? super T, ? extends Optional<U>> function) {
-        this.taskList.add((value)->{
+        NullChainBase<U> next = forkChain();
+        next.taskList.add((value)->{
             if (function == null) {
                 throw new NullChainException(linkLog.append(CHAIN_FLATOPTIONAL_PARAM_NULL).toString());
             }
@@ -281,14 +297,15 @@ public class NullChainBase<T> extends NullConvertBase<T> implements NullChain<T>
                 throw NullReflectionKit.addRunErrorMessage(e, linkLog);
             }
         });
-        return  NullBuild.busy(this);
+        return next;
 
     }
 
 
     @Override
     public NullChain<T> or(Supplier<? extends T> supplier) {
-        this.taskList.add(new NullTaskFunAbs() {
+        NullChainBase<T> next = forkChain();
+        next.taskList.add(new NullTaskFunAbs() {
             @Override
             public NullTaskList.NullNode nodeTask(Object value) throws RuntimeException {
                 if (value==null) {
@@ -317,13 +334,14 @@ public class NullChainBase<T> extends NullConvertBase<T> implements NullChain<T>
                 return false;
             }
         });
-        return  NullBuild.busy(this);
+        return next;
 
     }
 
     @Override
     public NullChain<T> or(T defaultValue) {
-        this.taskList.add(new NullTaskFunAbs() {
+        NullChainBase<T> next = forkChain();
+        next.taskList.add(new NullTaskFunAbs() {
             @Override
             public NullTaskList.NullNode nodeTask(Object value) throws RuntimeException {
                 if (value==null) {
@@ -343,7 +361,7 @@ public class NullChainBase<T> extends NullConvertBase<T> implements NullChain<T>
                 return false;
             }
         });
-        return  NullBuild.busy(this);
+        return next;
     }
 
 

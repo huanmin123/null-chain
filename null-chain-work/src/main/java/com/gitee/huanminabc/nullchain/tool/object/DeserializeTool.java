@@ -18,9 +18,11 @@ import java.io.ObjectInputStream;
 public class DeserializeTool implements NullTool<byte[],Object> {
     @Override
     public Object run(byte[] preValue, NullChain<?>[] params, Map<String, Object> context) throws Exception {
-        // 反序列化
-        ByteArrayInputStream arrayInputStream = new ByteArrayInputStream(preValue);
-        ObjectInputStream ois = new ObjectInputStream(arrayInputStream);
-        return  ois.readObject();
+        // 反序列化：流由 try-with-resources 关闭，异常与 cause 原样向上抛出。
+        // 序列化过滤策略沿用 JVM 已配置的 jdk.serialFilter，本工具不额外放宽或收紧。
+        try (ByteArrayInputStream arrayInputStream = new ByteArrayInputStream(preValue);
+             ObjectInputStream ois = new ObjectInputStream(arrayInputStream)) {
+            return ois.readObject();
+        }
     }
 }

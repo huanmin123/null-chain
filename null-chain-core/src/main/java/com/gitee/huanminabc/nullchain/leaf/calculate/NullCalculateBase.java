@@ -62,7 +62,6 @@ public class NullCalculateBase<T extends BigDecimal> extends NullKernelAsyncAbst
             if ( t2 == null) {
                 return NullBuild.empty();
             }
-            double v1 = t2.doubleValue();
             BigDecimal subtract = ((BigDecimal)value).subtract(new BigDecimal(t2.toString()));
             linkLog.append(CALC_SUB_ARROW);
             return NullBuild.noEmpty(subtract);
@@ -127,12 +126,13 @@ public class NullCalculateBase<T extends BigDecimal> extends NullKernelAsyncAbst
             if (t2 == null) {
                 return NullBuild.empty();
             }
-            double v1 = t2.doubleValue();
-            if (v1 == 0) {
+            // 按 BigDecimal 自身数值判零，避免极小非零数经 doubleValue 下溢
+            BigDecimal divisor = new BigDecimal(t2.toString());
+            if (divisor.signum() == 0) {
                 throw new NullChainException(linkLog.append(CALC_DIV_Q).append("除数不能为0").toString());
             }
             //在进行除法运算时，可能会出现除不尽的情况，从而导致无限循环小数。当有溢出的的时候会进行截取到16位然后四舍五入到15位
-            BigDecimal divide =  ((BigDecimal)value).divide(new BigDecimal(t2.toString()), 15, RoundingMode.HALF_UP);
+            BigDecimal divide =  ((BigDecimal)value).divide(divisor, 15, RoundingMode.HALF_UP);
             linkLog.append(CALC_DIV_ARROW);
             divide = clearZeros(divide);
             return NullBuild.noEmpty(divide);
@@ -159,12 +159,13 @@ public class NullCalculateBase<T extends BigDecimal> extends NullKernelAsyncAbst
                 }
                 t2Value = defaultValue;
             }
-            double v1 = t2Value.doubleValue();
-            if (v1 == 0) {
+            // 按 BigDecimal 自身数值判零，避免极小非零数经 doubleValue 下溢
+            BigDecimal divisor = new BigDecimal(t2Value.toString());
+            if (divisor.signum() == 0) {
                 throw new NullChainException(linkLog.append(CALC_DIV_Q).append("除数不能为0").toString());
             }
             //在进行除法运算时，可能会出现除不尽的情况，从而导致无限循环小数。当有溢出的的时候会进行截取到16位然后四舍五入到15位
-            BigDecimal divide = ((BigDecimal)value).divide(new BigDecimal(t2Value.toString()), 15, RoundingMode.HALF_UP);
+            BigDecimal divide = ((BigDecimal)value).divide(divisor, 15, RoundingMode.HALF_UP);
             linkLog.append(CALC_DIV_ARROW);
             divide = clearZeros(divide);
             return NullBuild.noEmpty(divide);

@@ -198,7 +198,11 @@ public class NullChainExceptionTest {
                     .get(() -> new IllegalArgumentException("自定义异常"));
             fail("应该抛出异常");
         } catch (IllegalArgumentException e) {
-            assertEquals(" Null.of? 自定义异常", e.getMessage());
+            assertEquals("自定义异常", e.getMessage(), "供应者交付的异常消息不能被改写");
+            assertNull(e.getCause(), "供应者交付的异常 cause 必须保持原样");
+            assertEquals(1, e.getSuppressed().length, "链路诊断应作为 suppressed 附加");
+            assertTrue(e.getSuppressed()[0].getMessage().contains("Null.of"),
+                    String.valueOf(e.getSuppressed()[0].getMessage()));
         }
     }
 

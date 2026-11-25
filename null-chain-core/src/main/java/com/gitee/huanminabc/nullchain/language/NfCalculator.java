@@ -18,13 +18,14 @@ import org.apache.commons.jexl3.JexlEngine;
 import org.apache.commons.jexl3.JexlExpression;
 import org.apache.commons.jexl3.MapContext;
 
+import java.util.ArrayDeque;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.TimeUnit;
 
 /**
@@ -73,6 +74,20 @@ public class NfCalculator {
         .build();
 
     private static final Map<String, Class<?>> globalClassCache = new ConcurrentHashMap<>();
+    /**
+     * 当前线程内表达式计算的临时变量作用域栈（外层在前，内层在后）。
+     *
+     * <p>嵌套函数调用会把内层表达式作为外层表达式的参数再次进入
+     * {@link #arithmetic(String, NfContext)}，内层需要能读取外层
+     * {@code __fun_call_N} 等临时变量。栈按线程隔离，递归/并发调用互不覆盖。</p>
+     */
+    private static final ThreadLocal<ArrayDeque<TempVarScope>> TEMP_VAR_SCOPE_STACK =
+        new ThreadLocal<ArrayDeque<TempVarScope>>() {
+            @Override
+            protected ArrayDeque<TempVarScope> initialValue() {
+                return new ArrayDeque<>();
+            }
+        };
     private static final java.util.regex.Pattern INSTANCEOF_PATTERN =
         java.util.regex.Pattern.compile("(\\w+)\\s+instanceof\\s+(\\S+)");
     private static final java.util.regex.Pattern IMPORTED_SCRIPT_ACCESS_PATTERN =
@@ -162,7 +177,7 @@ public class NfCalculator {
 
             // 转换为 JEXL 表达式
             String replacement = String.format("%s.isAssignableFrom(%s.class)", typeVarName, varName);
-            matcher.appendReplacement(sb, replacement);
+            matcher.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(replacement));
         }
         matcher.appendTail(sb);
 
@@ -248,26 +263,31 @@ public class NfCalculator {
         // 增加递归深度
         int depth = nfContext.getRecursionDepth();
         nfContext.setRecursionDepth(depth + 1);
-        boolean isTopLevel = (depth == 0);
+
+        // 每次表达式计算使用独立的临时变量作用域：临时变量名从 1 重新生成，
+        // 使同一表达式在不同调用中得到相同的改写结果，从而复用编译缓存；
+        // 变量值只存在于本次调用的 JexlContext，递归和并发调用之间互不覆盖。
+        TempVarScope tempVarScope = new TempVarScope();
+        ArrayDeque<TempVarScope> scopeStack = TEMP_VAR_SCOPE_STACK.get();
+        scopeStack.push(tempVarScope);
 
         try {
-            // 只在最外层调用时初始化临时变量存储
-            if (isTopLevel) {
-                nfContext.getTempVarStorage().clear();
-            }
-
             // 预处理表达式中的导入脚本变量访问（脚本名称.变量名）
-            String processedExpr = preProcessImportedScriptAccess(expression, nfContext);
+            String processedExpr = preProcessImportedScriptAccess(expression, nfContext, tempVarScope);
 
             // 预处理表达式中的全局变量访问（global.xxx）
-            processedExpr = preProcessGlobalAccess(processedExpr, nfContext);
+            processedExpr = preProcessGlobalAccess(processedExpr, nfContext, tempVarScope);
 
             // 预处理表达式中的函数调用
-            processedExpr = preProcessFunctionCalls(processedExpr, nfContext);
+            processedExpr = preProcessFunctionCalls(processedExpr, nfContext, tempVarScope);
 
-            // 将临时变量添加到 JexlContext 中
-            for (Map.Entry<String, Object> entry : nfContext.getTempVarStorage().entrySet()) {
-                context.set(entry.getKey(), entry.getValue());
+            // 将当前线程上所有外层临时变量添加到 JexlContext 中，内层同名变量覆盖外层；
+            // 这样嵌套函数调用在解析参数时可以读取外层的临时变量
+            for (Iterator<TempVarScope> iterator = scopeStack.descendingIterator(); iterator.hasNext(); ) {
+                TempVarScope scope = iterator.next();
+                for (Map.Entry<String, Object> entry : scope.values.entrySet()) {
+                    context.set(entry.getKey(), entry.getValue());
+                }
             }
 
             // 预处理表达式，转换 instanceof 等语法（传入 importMap 用于类型解析）
@@ -300,12 +320,12 @@ public class NfCalculator {
             log.error("表达式计算错误 - 原始表达式: {}, 异常信息: {}", expression, e.getMessage(), e);
             throw new NfException(e, "表达式计算错误: {}, 错误详情: {}", expression, e.getMessage());
         } finally {
+            scopeStack.pop();
+            if (scopeStack.isEmpty()) {
+                TEMP_VAR_SCOPE_STACK.remove();
+            }
             // 恢复递归深度
             nfContext.setRecursionDepth(depth);
-            // 只在最外层调用时清理临时变量存储
-            if (isTopLevel) {
-                nfContext.getTempVarStorage().clear();
-            }
         }
     }
 
@@ -319,7 +339,8 @@ public class NfCalculator {
      * @param nfContext NF上下文
      * @return 处理后的表达式
      */
-    private static String preProcessImportedScriptAccess(String expression, NfContext nfContext) {
+    private static String preProcessImportedScriptAccess(String expression, NfContext nfContext,
+                                                         TempVarScope tempVarScope) {
         if (expression == null || expression.isEmpty()) {
             return expression;
         }
@@ -345,11 +366,11 @@ public class NfCalculator {
                     NfVariableInfo varInfo = scriptScope.getVariable(varName);
                     if (varInfo != null) {
                         // 找到变量，生成临时变量名并存储值
-                        String tempVarName = nextTempVariableName("__script_" + scriptName + "_" + varName + "_");
-                        nfContext.getTempVarStorage().put(tempVarName, varInfo.getValue());
+                        String tempVarName = tempVarScope.next("__script_" + scriptName + "_" + varName + "_");
+                        tempVarScope.put(tempVarName, varInfo.getValue());
                         
                         // 替换为临时变量
-                        matcher.appendReplacement(sb, tempVarName);
+                        matcher.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(tempVarName));
                         found = true;
                         continue;
                     }
@@ -357,7 +378,7 @@ public class NfCalculator {
             }
             
             // 不是导入脚本访问，保留原样
-            matcher.appendReplacement(sb, matcher.group(0));
+            matcher.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(matcher.group(0)));
         }
         
         if (found) {
@@ -378,7 +399,8 @@ public class NfCalculator {
      * @param nfContext NF上下文
      * @return 处理后的表达式
      */
-    private static String preProcessGlobalAccess(String expression, NfContext nfContext) {
+    private static String preProcessGlobalAccess(String expression, NfContext nfContext,
+                                                 TempVarScope tempVarScope) {
         if (expression == null || expression.isEmpty()) {
             return expression;
         }
@@ -401,18 +423,18 @@ public class NfCalculator {
                 NfVariableInfo varInfo = globalScope.getVariable(varName);
                 if (varInfo != null) {
                     // 找到变量，生成临时变量名并存储值
-                    String tempVarName = nextTempVariableName("__global_" + varName + "_");
-                    nfContext.getTempVarStorage().put(tempVarName, varInfo.getValue());
+                    String tempVarName = tempVarScope.next("__global_" + varName + "_");
+                    tempVarScope.put(tempVarName, varInfo.getValue());
 
                     // 替换为临时变量
-                    matcher.appendReplacement(sb, tempVarName);
+                    matcher.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(tempVarName));
                     found = true;
                     continue;
                 }
             }
 
             // 没有找到全局变量，保留原样（运行时会报错）
-            matcher.appendReplacement(sb, matcher.group(0));
+            matcher.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(matcher.group(0)));
         }
 
         if (found) {
@@ -450,7 +472,8 @@ public class NfCalculator {
      * @param nfContext NF上下文
      * @return 处理后的表达式
      */
-    private static String preProcessFunctionCalls(String expression, NfContext nfContext) {
+    private static String preProcessFunctionCalls(String expression, NfContext nfContext,
+                                                  TempVarScope tempVarScope) {
         if (expression == null || expression.isEmpty()) {
             return expression;
         }
@@ -463,8 +486,8 @@ public class NfCalculator {
             }
 
             Object returnValue = executeFunctionCall(preparedCall, nfContext);
-            String tempVarName = nextTempVariableName(preparedCall.callInfo.isScriptCall() ? "__script_fun_call_" : "__fun_call_");
-            nfContext.getTempVarStorage().put(tempVarName, returnValue);
+            String tempVarName = tempVarScope.next(preparedCall.callInfo.isScriptCall() ? "__script_fun_call_" : "__fun_call_");
+            tempVarScope.put(tempVarName, returnValue);
 
             currentExpression = currentExpression.substring(0, preparedCall.callInfo.getStartPos()) +
                 tempVarName +
@@ -880,10 +903,24 @@ public class NfCalculator {
         }
     }
 
-    private static final AtomicLong TEMP_VAR_COUNTER = new AtomicLong();
+    /**
+     * 单次表达式计算使用的临时变量作用域。
+     *
+     * <p>序号每次调用从 1 开始，因此相同表达式会得到相同的临时变量名，可复用
+     * {@link #globalExpressionCache} 中已编译的表达式；临时值只保存在本次调用内，
+     * 不写入共享的 {@link NfContext}，避免递归和并发执行互相覆盖。</p>
+     */
+    private static final class TempVarScope {
+        private final Map<String, Object> values = new HashMap<>();
+        private long counter = 0L;
 
-    private static String nextTempVariableName(String prefix) {
-        return prefix + TEMP_VAR_COUNTER.incrementAndGet();
+        private String next(String prefix) {
+            return prefix + (++counter);
+        }
+
+        private void put(String name, Object value) {
+            values.put(name, value);
+        }
     }
 
     /**

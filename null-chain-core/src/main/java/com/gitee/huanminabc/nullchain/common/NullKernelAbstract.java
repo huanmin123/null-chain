@@ -1,6 +1,6 @@
 package com.gitee.huanminabc.nullchain.common;
 
-import com.alibaba.fastjson.annotation.JSONField;
+import com.alibaba.fastjson2.annotation.JSONField;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.gitee.huanminabc.jcommon.multithreading.executor.ThreadFactoryUtil;
 import com.gitee.huanminabc.nullchain.NullCheck;
@@ -101,6 +101,18 @@ public class NullKernelAbstract implements  Serializable, NullCheck {
         }
         //因为是链式需要续上日志
         this.linkLog = linkLog;
+    }
+
+    /**
+     * 从当前链分出一个独立后缀；共享前缀由父任务列表缓存，分支之间互不影响。
+     *
+     * <p>普通链中间操作都应基于该方法返回新链，而不是直接修改当前链的任务列表。</p>
+     *
+     * @param <R> 新分支中值的类型
+     * @return 共享当前前缀的独立分支
+     */
+    protected <R> NullChainBase<R> forkChain() {
+        return new NullChainBase<>(linkLog, taskList.fork());
     }
 
     /**

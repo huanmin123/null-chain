@@ -1,12 +1,13 @@
 package com.gitee.huanminabc.nullchain.core.ext;
 
-import com.alibaba.fastjson.annotation.JSONField;
+import com.alibaba.fastjson2.annotation.JSONField;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.gitee.huanminabc.nullchain.common.NullChainCheckException;
 import com.gitee.huanminabc.nullchain.common.NullCollect;
 import com.gitee.huanminabc.nullchain.core.NullChain;
 import com.gitee.huanminabc.nullchain.core.NullFinality;
 
+import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -83,6 +84,12 @@ public interface NullFinalityExt<T> extends NullFinality<T>,NullKernelExt<T> {
     default NullCollect collect() {
         NullChain<T> tNullChain = toNULL();
         return tNullChain.collect();
+    }
+
+    @Override
+    default CompletionStage<T> toCompletionStage() {
+        NullChain<T> tNullChain = toNULL();
+        return tNullChain.toCompletionStage();
     }
 
     @Override

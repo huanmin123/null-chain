@@ -1,7 +1,7 @@
 package com.gitee.huanminabc.nullchain.leaf.http;
 
-import com.alibaba.fastjson.JSON;
-import com.alibaba.fastjson.annotation.JSONField;
+import com.alibaba.fastjson2.JSON;
+import com.alibaba.fastjson2.annotation.JSONField;
 import com.gitee.huanminabc.jcommon.reflect.ClassIdentifyUtil;
 import com.gitee.huanminabc.nullchain.Null;
 import com.gitee.huanminabc.nullchain.common.NullChainException;
@@ -17,6 +17,7 @@ import com.gitee.huanminabc.nullchain.leaf.http.strategy.request.MultipartReques
 import com.gitee.huanminabc.nullchain.leaf.http.strategy.response.*;
 import lombok.extern.slf4j.Slf4j;
 import okhttp3.*;
+import okio.BufferedSink;
 
 import javax.net.ssl.SSLContext;
 import javax.net.ssl.SSLSocketFactory;
@@ -25,6 +26,10 @@ import javax.net.ssl.X509TrustManager;
 import java.io.*;
 import java.lang.reflect.Field;
 import java.net.URLEncoder;
+import java.nio.file.AtomicMoveNotSupportedException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.StandardCopyOption;
 import java.security.SecureRandom;
 import java.security.cert.X509Certificate;
 import java.util.ArrayList;
@@ -95,39 +100,97 @@ public class OkHttpBuild {
         return okHttpClientConcurrentHashMap.computeIfAbsent(httpName, k -> createOkHttpClient(100));
     }
 
+    /**
+     * 普通 HTTP 统一状态检查：仅 2xx 视为成功。
+     *
+     * <p>非 2xx 关闭响应流并抛出 {@link HttpStatusException}，不参与状态码重试。
+     * 204 等 2xx 空 body 由各响应入口按既有空结果契约处理。</p>
+     */
+    public static void checkResponseStatus(Response response) {
+        if (response.isSuccessful()) {
+            return;
+        }
+        HttpStatusException exception = HttpStatusException.from(response);
+        response.close();
+        throw exception;
+    }
+
     public static boolean downloadFile(String url, String filePath, OkHttpClient okHttpClient, Request.Builder request, int retryCount, long retryInterval) {
-        return retry(url, retryCount, retryInterval, () -> {
+        return retry(url, request, retryCount, retryInterval, () -> {
             try (Response response = okHttpClient.newCall(request.build()).execute()) {
-                if (response.body() == null) {
-                    return false;
-                }
-                FileOutputStream fileOutputStream = null;
-                try (InputStream inputStream = response.body().byteStream()) {
-                    File file = new File(filePath);
-                    //判断文件目录
-                    if (!file.getParentFile().exists()) {
-                        file.getParentFile().mkdirs();
-                    }
-                    fileOutputStream = new FileOutputStream(file);
-                    byte[] buffer = new byte[2048];
-                    int len;
-                    while ((len = inputStream.read(buffer)) != -1) {
-                        fileOutputStream.write(buffer, 0, len);
-                    }
-                    return true;
-                } finally {
-                    if (fileOutputStream != null) {
-                        fileOutputStream.flush();
-                        fileOutputStream.close();
-                    }
-                }
+                checkResponseStatus(response);
+                return downloadOnce(response, filePath);
             }
         });
     }
 
+    /**
+     * 将已成功的响应原子写入目标文件。
+     *
+     * <p>先写目标同目录的临时文件，完整写入后原子替换目标；任何失败都保留原目标并清理临时文件。
+     * 目标为符号链接时替换链接目录项，不跟随链接覆盖其指向的文件。</p>
+     *
+     * <p>流程中的网络/流读写异常按原 IOException 抛出，供调用方重试；本地目录、临时文件和
+     * 原子替换失败直接以 {@link NullChainException} 报告，不降级为非原子覆盖。</p>
+     */
+    public static boolean downloadOnce(Response response, String filePath) throws IOException {
+        if (response.body() == null) {
+            return false;
+        }
+        File target = new File(filePath).getAbsoluteFile();
+        if (target.isDirectory()) {
+            throw new NullChainException("下载目标不能是目录: " + target);
+        }
+        File parent = target.getParentFile();
+        if (parent == null) {
+            parent = new File(".").getAbsoluteFile();
+        }
+        try {
+            Files.createDirectories(parent.toPath());
+        } catch (IOException e) {
+            throw new NullChainException("创建下载目录失败: " + parent, e);
+        }
+
+        Path temp = null;
+        try {
+            try {
+                temp = Files.createTempFile(parent.toPath(), ".null-chain-download-", ".part");
+            } catch (IOException e) {
+                throw new NullChainException("创建下载临时文件失败: " + parent, e);
+            }
+            try (InputStream inputStream = response.body().byteStream();
+                 OutputStream outputStream = Files.newOutputStream(temp)) {
+                byte[] buffer = new byte[8192];
+                int length;
+                while ((length = inputStream.read(buffer)) != -1) {
+                    outputStream.write(buffer, 0, length);
+                }
+            }
+            try {
+                Files.move(temp, target.toPath(),
+                        StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING);
+                temp = null;
+            } catch (AtomicMoveNotSupportedException e) {
+                throw new NullChainException("目标文件系统不支持原子替换: " + target, e);
+            } catch (IOException e) {
+                throw new NullChainException("下载文件原子替换失败: " + target, e);
+            }
+            return true;
+        } finally {
+            if (temp != null) {
+                try {
+                    Files.deleteIfExists(temp);
+                } catch (IOException ignored) {
+                    // 清理失败不覆盖主异常。
+                }
+            }
+        }
+    }
+
     public static String toStr(String url, OkHttpClient okHttpClient, Request.Builder request, int retryCount, long retryInterval) {
-        return retry(url, retryCount, retryInterval, () -> {
+        return retry(url, request, retryCount, retryInterval, () -> {
             try (Response response = okHttpClient.newCall(request.build()).execute()) {
+                checkResponseStatus(response);
                 if (response.body() == null) {
                     return null;
                 }
@@ -149,8 +212,9 @@ public class OkHttpBuild {
      * @return 响应体的输入流,如果响应体为空则返回null
      */
     public static InputStream toInputStream(String url, OkHttpClient okHttpClient, Request.Builder request, int retryCount, long retryInterval) {
-        return retry(url, retryCount, retryInterval, () -> {
+        return retry(url, request, retryCount, retryInterval, () -> {
             Response response = okHttpClient.newCall(request.build()).execute();
+            checkResponseStatus(response);
             if (response.body() == null) {
                 // 如果没有响应体,需要关闭response避免资源泄漏
                 response.close();
@@ -163,8 +227,9 @@ public class OkHttpBuild {
     }
 
     public static byte[] toBytes(String url, OkHttpClient okHttpClient, Request.Builder request, int retryCount, long retryInterval) {
-        return retry(url, retryCount, retryInterval, () -> {
+        return retry(url, request, retryCount, retryInterval, () -> {
             try (Response response = okHttpClient.newCall(request.build()).execute()) {
+                checkResponseStatus(response);
                 if (response.body() == null) {
                     return null;
                 }
@@ -188,35 +253,106 @@ public class OkHttpBuild {
      * @return 请求结果
      * @throws NullChainException 当所有重试都失败时抛出异常
      */
+    /**
+     * 通用显式重试：调用方指定失败后的重试次数，不套用 HTTP 方法分类。
+     *
+     * @param url 请求的URL
+     * @param retryCount 失败后的重试次数，0 表示只执行一次
+     * @param retryInterval 基础重试间隔（毫秒），第 n 次重试前等待 retryInterval * n
+     * @param runnable 执行的HTTP请求操作
+     * @param <T> 返回类型
+     * @return 请求结果
+     */
     public static <T> T retry(String url, int retryCount, long retryInterval, NullHttpSupplierEx<T> runnable) {
-        // 如果重试次数为0，直接执行一次
-        if (retryCount == 0) {
-            try {
-                return runnable.get();
-            } catch (IOException e) {
-                log.error("{}请求失败，未配置重试", url, e);
-                throw new NullChainException(url + "请求失败: " + e.getMessage());
-            }
+        return retry(url, null, retryCount, retryInterval, runnable);
+    }
+
+    /**
+     * 按请求方法执行重试：只有可重放且幂等的 GET、PUT、DELETE 自动重试传输层可恢复失败，
+     * POST 等其他请求只执行一次。非 2xx 由状态异常处理，不在这里按状态重试。
+     *
+     * @param url 请求的URL
+     * @param request 请求构建器，为 null 时不限制方法
+     * @param retryCount 失败后的重试次数，0 表示只执行一次
+     * @param retryInterval 基础重试间隔（毫秒），第 n 次重试前等待 retryInterval * n
+     * @param runnable 执行的HTTP请求操作
+     * @param <T> 返回类型
+     * @return 请求结果
+     */
+    public static <T> T retry(String url, Request.Builder request, int retryCount, long retryInterval,
+                              NullHttpSupplierEx<T> runnable) {
+        int retries = Math.max(retryCount, 0);
+        if (request != null && !isRetryableMethod(request)) {
+            retries = 0;
         }
-        
-        // 执行重试逻辑
-        for (int i = 1; i <= retryCount; i++) {
-            try {
-                return runnable.get();
-            } catch (IOException e) {
-                log.error("{}请求失败开始重试次数：{}", url, i, e);
-                // 如果还有重试机会，则等待后继续
-                if (i < retryCount) {
+
+        IOException lastException = null;
+        for (int attempt = 0; attempt <= retries; attempt++) {
+            if (attempt > 0) {
+                if (Thread.currentThread().isInterrupted()) {
+                    throw interruptedFailure(url, lastException);
+                }
+                long delay = retryInterval * attempt;
+                if (delay > 0) {
                     try {
-                        Thread.sleep(retryInterval * i);
-                    } catch (InterruptedException e1) {
-                        log.warn("重试线程被中断", e1);
+                        Thread.sleep(delay);
+                    } catch (InterruptedException e) {
                         Thread.currentThread().interrupt();
+                        throw new NullChainException(e, url + "重试等待被中断");
                     }
                 }
             }
+            try {
+                return runnable.get();
+            } catch (IOException e) {
+                if (Thread.currentThread().isInterrupted() || !isRetryableIoFailure(e)) {
+                    throw new NullChainException(e, url + "请求失败: " + e.getMessage());
+                }
+                lastException = e;
+                if (attempt < retries) {
+                    log.warn("{}请求失败，准备第{}次重试", url, attempt + 1, e);
+                }
+            }
         }
-        throw new NullChainException(url + "重试" + retryCount + "次还是请求失败");
+        throw new NullChainException(lastException, url + "重试" + retries + "次后仍然失败");
+    }
+
+    private static boolean isRetryableMethod(Request.Builder request) {
+        Request built;
+        try {
+            built = request.build();
+        } catch (Throwable ignored) {
+            return false;
+        }
+        String method = built.method();
+        return "GET".equals(method) || "PUT".equals(method) || "DELETE".equals(method);
+    }
+
+    /**
+     * 只重试传输层可恢复的 IO 失败。证书/主机名校验、主动取消、协议或解析错误、
+     * 本地文件读写错误不重试。线程中断由调用循环单独检查。
+     */
+    private static boolean isRetryableIoFailure(IOException error) {
+        if (error instanceof javax.net.ssl.SSLException) {
+            return false;
+        }
+        if (error instanceof java.net.ProtocolException) {
+            return false;
+        }
+        if (error instanceof java.io.FileNotFoundException) {
+            return false;
+        }
+        String message = error.getMessage();
+        if (message != null && message.toLowerCase(java.util.Locale.ENGLISH).contains("canceled")) {
+            return false;
+        }
+        return true;
+    }
+
+    private static NullChainException interruptedFailure(String url, IOException lastException) {
+        NullChainException failure = new NullChainException(lastException, url + "重试被中断");
+        failure.addSuppressed(new InterruptedException());
+        return failure;
     }
 
 
@@ -254,6 +390,50 @@ public class OkHttpBuild {
         
         // 使用策略构建请求体
         return strategy.build(value__, requestBuilder);
+    }
+
+    /**
+     * 将请求体标记为 one-shot，阻止 OkHttp 在连接恢复时自动重放。
+     *
+     * <p>用于 POST 等非幂等请求。请求体内容仍由原实现写入，仅覆盖
+     * {@link RequestBody#isOneShot()} 的默认值。为 null 或已经是 one-shot 时原样返回。</p>
+     *
+     * @param body 原请求体
+     * @return 带 one-shot 标记的请求体
+     */
+    public static RequestBody oneShotRequestBody(RequestBody body) {
+        if (body == null || body.isOneShot()) {
+            return body;
+        }
+        return new OneShotRequestBody(body);
+    }
+
+    private static final class OneShotRequestBody extends RequestBody {
+        private final RequestBody delegate;
+
+        private OneShotRequestBody(RequestBody delegate) {
+            this.delegate = delegate;
+        }
+
+        @Override
+        public MediaType contentType() {
+            return delegate.contentType();
+        }
+
+        @Override
+        public long contentLength() throws IOException {
+            return delegate.contentLength();
+        }
+
+        @Override
+        public void writeTo(BufferedSink sink) throws IOException {
+            delegate.writeTo(sink);
+        }
+
+        @Override
+        public boolean isOneShot() {
+            return true;
+        }
     }
 
 
@@ -314,69 +494,80 @@ public class OkHttpBuild {
     }
 
     public static StringBuilder valueToUrl(String url, Object value) throws UnsupportedEncodingException {
-        //判断是否有?
-        String params = "";
+        // 原 query 原样保留，避免已编码的 %xx 被再次编码。
+        String baseUrl = url;
+        String originalQuery = null;
         int index = url.indexOf("?");
         if (index != -1) {
-            params = url.substring(index + 1);
-            url = url.substring(0, index);
+            baseUrl = url.substring(0, index);
+            originalQuery = url.substring(index + 1);
         }
 
-        //如果value 是Void.TYPE
+        // 无参 GET/DELETE 必须保留原 query。
         if (value == Void.TYPE) {
             return new StringBuilder(url);
         }
 
-        StringBuilder urlBuilder = new StringBuilder(url);
-        //如果是字符串
+        List<String> encodedPairs = new ArrayList<>();
         if (value instanceof String) {
             String paramValue = (String) value;
-            //去掉多余的 比如开头的?或者&符号,结尾的&符号
+            // 去掉多余的 ? 或 & 前缀以及结尾的 &
             if (paramValue.startsWith("?") || paramValue.startsWith("&")) {
                 paramValue = paramValue.substring(1);
             }
             if (paramValue.endsWith("&")) {
                 paramValue = paramValue.substring(0, paramValue.length() - 1);
             }
-            //对内容进行编码,避免特殊字符导致请求失败
-            String[] split = paramValue.split("&");
-            urlBuilder.append("?");
-            for (String s : split) {
-                String[] split1 = s.split("=");
-                //如果长度不是2,那么就没有值
-                if (split1.length != 2) {
-                    urlBuilder.append(URLEncoder.encode(split1[0], "utf-8")).append("&");
+            for (String segment : paramValue.split("&", -1)) {
+                if (segment.isEmpty()) {
+                    continue;
+                }
+                // 只按第一个 = 拆分，值中的 = 保留并参与编码。
+                int equalsIndex = segment.indexOf('=');
+                if (equalsIndex < 0) {
+                    encodedPairs.add(encode(segment));
                 } else {
-                    urlBuilder.append(URLEncoder.encode(split1[0], "utf-8")).append("=").append(URLEncoder.encode(split1[1], "utf-8")).append("&");
+                    encodedPairs.add(encode(segment.substring(0, equalsIndex))
+                            + "=" + encode(segment.substring(equalsIndex + 1)));
                 }
             }
-            urlBuilder.deleteCharAt(urlBuilder.length() - 1);
         } else {
             Map<String, Object> formMap = valuetoMap(value);
-            urlBuilder.append("?");
             for (Map.Entry<String, Object> entry : formMap.entrySet()) {
-                Object value1 = entry.getValue();
-                //校验value必须是基本数据类型和字符串
-                if (!ClassIdentifyUtil.isPrimitiveOrWrapperOrString(value1.getClass())){
-                    throw new NullChainException(value.getClass()+"内的值类型必须是基本数据类型(包装)或者字符串,不支持:" + value1.getClass().getName());
+                Object paramValue = entry.getValue();
+                // 按现有约定忽略 null 参数，避免空指针并保持参数完整。
+                if (entry.getKey() == null || paramValue == null) {
+                    continue;
                 }
-                urlBuilder.append(URLEncoder.encode(entry.getKey(), "utf-8")).
-                        append("=").
-                        append(URLEncoder.encode(value1.toString(), "utf-8")).
-                        append("&");
+                // 校验 value 必须是基本数据类型和字符串
+                if (!ClassIdentifyUtil.isPrimitiveOrWrapperOrString(paramValue.getClass())) {
+                    throw new NullChainException(value.getClass() + "内的值类型必须是基本数据类型(包装)或者字符串,不支持:" + paramValue.getClass().getName());
+                }
+                encodedPairs.add(encode(entry.getKey()) + "=" + encode(paramValue.toString()));
             }
-            urlBuilder.deleteCharAt(urlBuilder.length() - 1);
         }
-        //如果有参数,那么拼接上去
-        if (Null.non(params)) {
-            //识别是否有参数
-            if (urlBuilder.indexOf("?") != -1) {
-                urlBuilder.append("&").append(params);
-            } else {
-                urlBuilder.append("?").append(params);
+
+        StringBuilder urlBuilder = new StringBuilder(baseUrl);
+        boolean hasOriginalQuery = originalQuery != null && !originalQuery.isEmpty();
+        if (!encodedPairs.isEmpty()) {
+            urlBuilder.append("?");
+            for (int i = 0; i < encodedPairs.size(); i++) {
+                if (i > 0) {
+                    urlBuilder.append("&");
+                }
+                urlBuilder.append(encodedPairs.get(i));
             }
+            if (hasOriginalQuery) {
+                urlBuilder.append("&").append(originalQuery);
+            }
+        } else if (originalQuery != null) {
+            urlBuilder.append("?").append(originalQuery);
         }
         return urlBuilder;
+    }
+
+    private static String encode(String value) throws UnsupportedEncodingException {
+        return URLEncoder.encode(value, "UTF-8");
     }
 
 

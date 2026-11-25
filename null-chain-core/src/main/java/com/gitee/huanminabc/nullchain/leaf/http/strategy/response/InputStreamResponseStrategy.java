@@ -20,8 +20,9 @@ public class InputStreamResponseStrategy implements ResponseStrategy {
     
     @Override
     public Object handle(String url, OkHttpClient okHttpClient, Request.Builder request, int retryCount, long retryInterval, Object... params) {
-        return OkHttpBuild.retry(url, retryCount, retryInterval, () -> {
+        return OkHttpBuild.retry(url, request, retryCount, retryInterval, () -> {
             Response response = okHttpClient.newCall(request.build()).execute();
+            OkHttpBuild.checkResponseStatus(response);
             if (response.body() == null) {
                 // 如果没有响应体,需要关闭response避免资源泄漏
                 response.close();

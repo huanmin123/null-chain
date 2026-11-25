@@ -47,6 +47,7 @@ public class LambdaProxyFactory {
         private final Map<Class<?>, Class<?>> interfaceDefaultImplSnapshot;
         private final Map<String, NfContextScope> importedScriptScopeSnapshot;
         private final Map<String, NfContext> importedScriptContextSnapshot;
+        private final Map<String, String> importedScriptNameSnapshot;
 
         private DetachedContextSnapshot(NfContext context) {
             if (context == null) {
@@ -57,6 +58,7 @@ public class LambdaProxyFactory {
                 interfaceDefaultImplSnapshot = Collections.emptyMap();
                 importedScriptScopeSnapshot = Collections.emptyMap();
                 importedScriptContextSnapshot = Collections.emptyMap();
+                importedScriptNameSnapshot = Collections.emptyMap();
                 return;
             }
 
@@ -67,6 +69,7 @@ public class LambdaProxyFactory {
             interfaceDefaultImplSnapshot = new HashMap<>(context.getInterfaceDefaultImplMap());
             importedScriptScopeSnapshot = new HashMap<>(context.getImportedScriptScopeMap());
             importedScriptContextSnapshot = new HashMap<>(context.getImportedScriptContextMap());
+            importedScriptNameSnapshot = new HashMap<>(context.getImportedScriptNameMap());
         }
 
         private NfContext createExecutionContext() {
@@ -94,6 +97,8 @@ public class LambdaProxyFactory {
             detachedContext.getImportedScriptScopeMap().putAll(importedScriptScopeSnapshot);
             detachedContext.getImportedScriptContextMap().clear();
             detachedContext.getImportedScriptContextMap().putAll(importedScriptContextSnapshot);
+            detachedContext.getImportedScriptNameMap().clear();
+            detachedContext.getImportedScriptNameMap().putAll(importedScriptNameSnapshot);
             return detachedContext;
         }
     }
@@ -265,7 +270,7 @@ public class LambdaProxyFactory {
 
             // 恢复之前的作用域
             executionContext.switchScope(savedScopeId);
-            throw new NfException("Line:{}, Lambda 执行失败: {}", line, e.getMessage(), e);
+            throw new NfException(e, "Line:{}, Lambda 执行失败: {}", line, e.getMessage());
         } finally {
             executionContext.endExecution();
             executionContext.removeScope(lambdaScopeId);

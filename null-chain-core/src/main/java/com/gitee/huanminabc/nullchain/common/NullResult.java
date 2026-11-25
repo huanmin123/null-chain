@@ -1,8 +1,8 @@
 package com.gitee.huanminabc.nullchain.common;
 
-import com.alibaba.fastjson.annotation.JSONField;
-import com.alibaba.fastjson.annotation.JSONType;
-import com.alibaba.fastjson.serializer.SerializerFeature;
+import com.alibaba.fastjson2.JSONWriter;
+import com.alibaba.fastjson2.annotation.JSONField;
+import com.alibaba.fastjson2.annotation.JSONType;
 import com.fasterxml.jackson.annotation.JsonIgnore;
 import com.fasterxml.jackson.annotation.JsonInclude;
 import com.gitee.huanminabc.jcommon.multithreading.context.AsyncTaskContext;
@@ -50,7 +50,7 @@ import java.util.function.Supplier;
 @Slf4j
 @Data
 @JsonInclude(JsonInclude.Include.ALWAYS)
-@JSONType(serialzeFeatures = SerializerFeature.WriteMapNullValue)
+@JSONType(serializeFeatures = JSONWriter.Feature.WriteMapNullValue)
 public class NullResult<T> implements Serializable {
 
     private static final long serialVersionUID = 1L;

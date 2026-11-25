@@ -248,6 +248,10 @@ public class RunSyntaxNode extends LineSyntaxNode {
                 if (newTaskName == null) {
                     throw new NfException("Line:{}, {}任务不存在 , syntax: {}", syntaxNode.getLine(), taskName, syntaxNode);
                 }
+                if (NullTaskFactory.getTask(newTaskName) == null) {
+                    throw new NfException("Line:{}, 任务 {} ({}) 不存在或未注册 , syntax: {}",
+                        syntaxNode.getLine(), taskName, newTaskName, syntaxNode);
+                }
                 List<Object> taskValue = nullNode.getValue();
                 Future<?> submit = executor.submit(() -> {
                     try {
@@ -295,12 +299,16 @@ public class RunSyntaxNode extends LineSyntaxNode {
             if (newTaskName == null) {
                 throw new NfException("Line:{}, {}任务不存在  , syntax: {}", syntaxNode.getLine(), taskName, syntaxNode);
             }
+            if (NullTaskFactory.getTask(newTaskName) == null) {
+                throw new NfException("Line:{}, 任务 {} ({}) 不存在或未注册 , syntax: {}",
+                    syntaxNode.getLine(), taskName, newTaskName, syntaxNode);
+            }
             List<Object> taskValue = stringListNullNode.getValue();
-            Object o = null;
+            Object o;
             try {
                 o = runTask(newTaskName, context, taskValue, syntaxNode);
             } catch (NfCheckException e) {
-                log.error("", e);
+                throw new NfException(e, "Line:{}, 任务执行失败: {}", syntaxNode.getLine(), e.getMessage());
             }
             //判断是否需要赋值
             if (isVariate) {
@@ -325,6 +333,9 @@ public class RunSyntaxNode extends LineSyntaxNode {
     //运行任务
     private Object runTask(String taskName, NfContext context, List<Object> args, SyntaxNode syntaxNode) throws NfCheckException {
         NullTask nullTask = NullTaskFactory.getTask(taskName);
+        if (nullTask == null) {
+            throw new NfException("Line:{}, 任务{}不存在或未注册 , syntax: {}", syntaxNode.getLine(), taskName, syntaxNode);
+        }
         NfContextScope mainScope = context.getMainScope();
         //必然有值,不然就进不来这里（使用 $ 前缀的系统变量）
         NfVariableInfo preValue= mainScope.getVariable("$preValue");

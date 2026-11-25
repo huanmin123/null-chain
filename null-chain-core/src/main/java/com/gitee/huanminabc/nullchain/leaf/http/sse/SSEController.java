@@ -5,6 +5,7 @@ import com.gitee.huanminabc.jcommon.multithreading.context.AsyncTaskSnapshot;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
+import okhttp3.Call;
 
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -109,6 +110,12 @@ public class SSEController {
     @Getter
     @Setter
     private volatile SSEStreamController streamController;
+
+    /**
+     * 当前正在执行的底层 HTTP Call。关闭控制器时取消该 Call，
+     * 以唤醒可能阻塞在响应体读取上的线程并释放连接资源。
+     */
+    private final AtomicReference<Call> currentCall = new AtomicReference<>();
 
     /**
      * 创建共享的线程池
@@ -447,37 +454,66 @@ public class SSEController {
 
         log.info("[SSE] 关闭连接并释放所有资源，原因: {}", reason);
 
-        // 步骤1：终止正在进行的 SSE 流读取（必须最先执行，否则流读取可能继续）
-        SSEStreamController streamCtrl = streamController;
-        if (streamCtrl != null) {
-            streamCtrl.terminate();  // 设置终止标志，流读取循环会在读取下一行前检测到并退出
-            log.debug("[SSE] 已终止 SSE 流读取");
-        }
-
-        // 步骤2：取消正在进行的重连任务（如果存在）
+        // 步骤1：先阻止重连触发，避免取消 Call 后被误判为网络异常而重连
+        reconnectTrigger = null;
+        asyncContextSnapshot = null;
         ScheduledFuture<?> future = reconnectFuture.getAndSet(null);
         if (future != null && !future.isDone()) {
             future.cancel(false);  // 不中断正在执行的任务，仅取消尚未开始的任务
             log.debug("[SSE] 已取消正在进行的重连任务");
         }
-
-        // 步骤3：阻止重连触发器继续工作（必须在其他操作之前）
-        reconnectTrigger = null;  // 清空引用，使得后续无法触发重连
-        asyncContextSnapshot = null;
-
-        // 步骤4：停止所有正在进行的重连（设置重连状态为 false，防止新的重连）
         setReconnecting(false);
 
-        // 步骤5：更新连接状态为已关闭（会触发完成信号，唤醒 await() 等待线程）
+        // 步骤2：设置终止标志，阻塞读取返回后不会再进入下一轮
+        SSEStreamController streamCtrl = streamController;
+        if (streamCtrl != null) {
+            streamCtrl.terminate();
+            log.debug("[SSE] 已终止 SSE 流读取");
+        }
+
+        // 步骤3：取消底层 Call，唤醒阻塞在响应体读取上的线程并释放连接
+        Call call = currentCall.getAndSet(null);
+        if (call != null) {
+            try {
+                call.cancel();
+                log.debug("[SSE] 已取消底层 HTTP Call");
+            } catch (Throwable e) {
+                log.debug("[SSE] 取消底层 HTTP Call 失败", e);
+            }
+        }
+
+        // 步骤4：更新连接状态为已关闭（会触发完成信号，唤醒 await() 等待线程）
         setConnectionState(SSEConnectionState.CLOSED);
 
-        // 步骤6：重置状态（清理计数器）
+        // 步骤5：重置状态（清理计数器）
         resetReconnectAttempt();
 
-        // 步骤7：清空引用（释放内存）
+        // 步骤6：清空引用（释放内存）
         lastEventId.set(null);
 
         log.info("[SSE] 连接已关闭，所有资源已释放");
+    }
+
+    /**
+     * 绑定当前请求的底层 Call（由 SSE 响应策略调用）。
+     *
+     * @param call 当前请求的 Call
+     */
+    public void bindCall(Call call) {
+        currentCall.set(call);
+        if (call != null && isDestroyed()) {
+            // 关闭发生在握手前：立即取消，避免关闭后仍建立连接
+            call.cancel();
+        }
+    }
+
+    /**
+     * 请求结束时清除 Call 绑定，只清除仍属于该 Call 的引用。
+     *
+     * @param call 已结束的 Call
+     */
+    public void clearCall(Call call) {
+        currentCall.compareAndSet(call, null);
     }
     
     /**

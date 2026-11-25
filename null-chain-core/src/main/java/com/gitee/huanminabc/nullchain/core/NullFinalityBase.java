@@ -8,6 +8,7 @@ import static com.gitee.huanminabc.nullchain.common.NullLog.*;
 
 import com.gitee.huanminabc.nullchain.common.NullReflectionKit;
 
+import java.util.concurrent.CompletionStage;
 import java.util.function.Consumer;
 import java.util.function.Supplier;
 
@@ -17,6 +18,10 @@ import java.util.function.Supplier;
  */
 public class NullFinalityBase<T> extends NullKernelAsyncAbstract<T> implements NullFinality<T> {
 
+    /**
+     * 与 1.1.10/1.1.11 发布版本的自动生成值保持一致，保证旧结果快照可读取。
+     */
+    private static final long serialVersionUID = -1907875534772546306L;
 
     public NullFinalityBase(StringBuilder linkLog, NullTaskList taskList) {
         super(linkLog, taskList);
@@ -249,11 +254,14 @@ public class NullFinalityBase<T> extends NullKernelAsyncAbstract<T> implements N
 
     @Override
     public NullCollect collect() {
-        //设置为可进行收集
-        taskList.setCollect(new NullCollect());
-        //执行所有的节点进收集
-        taskList.runTaskAll();
-        return taskList.getCollect();
+        // 收集已执行过的前缀与当前分支节点，不重放任务。
+        return taskList.collectAll();
+    }
+
+    @Override
+    public CompletionStage<T> toCompletionStage() {
+        // 每次返回独立观察句柄，不向调用方暴露共享 Future。
+        return taskList.toCompletionStage();
     }
 
     @Override

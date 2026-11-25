@@ -119,26 +119,26 @@ public interface NullChain<T> extends NullConvert<T> {
     <U> NullChain<T> eq(NullFun<? super T, ? extends U> function, U other);
 
     /**
-     * 空值检查操作 - 如果检查的值为空则继续执行
-     * 
-     * <p>该方法用于检查指定字段是否为空，如果为空则继续执行后续操作。
-     * 这是一个逻辑补充操作，不会改变当前值，只是用于条件判断。</p>
-     * 
-     * <p><strong>使用场景：</strong>当需要确保对象的多个字段都不为空时，
-     * 可以使用此方法进行空值检查，但不会使用检查的值。</p>
-     * 
+     * 字段判空过滤 - 所选字段为空时保留当前值，字段非空时链短路。
+     *
+     * <p>该方法不会改变当前值，只按所选字段判空：字段为空（满足 {@code Null.is}）时保留
+     * 原对象继续执行；字段有值时当前链变为空链，后续普通节点跳过。需要用异常终止空值链时，
+     * 请使用 {@code doThrow}、{@code getSafe} 等终结方法，本方法不是“字段必须非空”的校验 API。</p>
+     *
+     * <p><strong>使用场景：</strong>只处理指定字段为空的对象。</p>
+     *
      * @param <U> 检查字段的类型
      * @param function 字段访问函数
-     * @return 新的Null链，如果检查的字段为空则继续执行
-     * 
+     * @return 新的Null链；所选字段为空时保留原值继续，字段非空时链短路
+     *
      * @example
      * <pre>{@code
-     * // 确保用户的所有关键字段都不为空
+     * // 只处理 name 和 email 都为空的用户
      * String result = Null.of(user)
-     *     .isNull(User::getName)     // 检查姓名是否为空
-     *     .isNull(User::getEmail)    // 检查邮箱是否为空
-     *     .map(User::getProfile)     // 只有前面的节点满足条件才继续
-     *     .orElse("默认配置");
+     *     .isNull(User::getName)    // name 有值时链变为空，跳过后续 map
+     *     .isNull(User::getEmail)   // email 有值时链变为空
+     *     .map(User::getProfile)
+     *     .orElse("name 或 email 已有值");
      * }</pre>
      */
     <U> NullChain<T> isNull(NullFun<? super T, ? extends U> function);

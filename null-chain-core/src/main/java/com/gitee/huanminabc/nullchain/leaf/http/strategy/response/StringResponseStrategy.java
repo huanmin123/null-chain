@@ -20,8 +20,9 @@ public class StringResponseStrategy implements ResponseStrategy {
     @Override
     public Object handle(String url, OkHttpClient okHttpClient, Request.Builder request, 
                         int retryCount, long retryInterval, Object... params) throws Exception {
-        return OkHttpBuild.retry(url, retryCount, retryInterval, () -> {
+        return OkHttpBuild.retry(url, request, retryCount, retryInterval, () -> {
             try (Response response = okHttpClient.newCall(request.build()).execute()) {
+                OkHttpBuild.checkResponseStatus(response);
                 if (response.body() == null) {
                     return null;
                 }

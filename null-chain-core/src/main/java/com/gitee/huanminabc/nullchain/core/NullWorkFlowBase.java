@@ -13,14 +13,19 @@ import com.gitee.huanminabc.nullchain.common.NullReflectionKit;
 import lombok.extern.slf4j.Slf4j;
 
 import java.util.HashMap;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
+import java.util.Set;
 import static com.gitee.huanminabc.nullchain.common.NullLog.*;
 import org.slf4j.Logger;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.ExecutionException;
 import java.util.concurrent.Future;
+import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 
 /**
@@ -34,6 +39,11 @@ import java.util.concurrent.ThreadPoolExecutor;
 @Slf4j
 public class NullWorkFlowBase<T> extends NullFinalityBase<T> implements NullWorkFlow<T> {
 
+    /**
+     * 与 1.1.10/1.1.11 发布版本的自动生成值保持一致，保证旧结果快照可读取。
+     */
+    private static final long serialVersionUID = -8968142328938858364L;
+
     public NullWorkFlowBase(StringBuilder linkLog, NullTaskList taskList) {
         super( linkLog, taskList);
     }
@@ -45,7 +55,8 @@ public class NullWorkFlowBase<T> extends NullFinalityBase<T> implements NullWork
 
     @Override
     public <R> NullChain<R> tool(Class<? extends NullTool<T, R>> tool, Object... params) {
-        this.taskList.add((value) -> {
+        NullChainBase<R> next = forkChain();
+        next.taskList.add((value) -> {
             NullTool<T, R> tool1 = NullToolFactory.getTool(tool);
             //如果不存在注册器
             if (tool1 == null) {
@@ -66,13 +77,14 @@ public class NullWorkFlowBase<T> extends NullFinalityBase<T> implements NullWork
                 throw NullReflectionKit.addRunErrorMessage(e, linkLog);
             }
         });
-        return NullBuild.busy(this);
+        return next;
     }
 
 
     @Override
     public <R> NullChain<R> task(Class<? extends NullTask<T, R>> task, Object... params) {
-        this.taskList.add(new NullTaskFunAbs() {
+        NullChainBase<R> next = forkChain();
+        next.taskList.add(new NullTaskFunAbs() {
             @Override
             public boolean isHeavyTask() {
                 return true;
@@ -84,17 +96,18 @@ public class NullWorkFlowBase<T> extends NullFinalityBase<T> implements NullWork
                     throw new NullChainException(linkLog.append(TASK_Q).append("传参不能为空").toString());
                 }
                 Object o = __task__(preValue,task.getName(), params);
-                return NullBuild.noEmpty((R) o);
+                return (NullTaskList.NullNode) o;
             }
         });
-        return NullBuild.busy(this);
+        return next;
 
     }
 
 
     @Override
     public NullChain<?> task(String classPath, Object... params) {
-        this.taskList.add(new NullTaskFunAbs() {
+        NullChainBase<?> next = forkChain();
+        next.taskList.add(new NullTaskFunAbs() {
             @Override
             public boolean isHeavyTask() {
                 return true;
@@ -106,18 +119,18 @@ public class NullWorkFlowBase<T> extends NullFinalityBase<T> implements NullWork
                     throw new NullChainException(linkLog.append(TASK_Q).append("传参不能为空").toString());
                 }
                 Object o = __task__(preValue,classPath, params);
-                return NullBuild.noEmpty(o);
+                return (NullTaskList.NullNode) o;
             }
         });
-        return NullBuild.busy(this);
+        return next;
 
     }
 
 
     @Override
     public NullChain<Map<String, Object>> task(NullGroupTask nullGroupTask) {
-
-        this.taskList.add(new NullTaskFunAbs() {
+        NullChainBase<Map<String, Object>> next = forkChain();
+        next.taskList.add(new NullTaskFunAbs() {
             @Override
             public boolean isHeavyTask() {
                 return true;
@@ -130,13 +143,19 @@ public class NullWorkFlowBase<T> extends NullFinalityBase<T> implements NullWork
                 }
                 return __task__(preValue,nullGroupTask, ThreadFactoryUtil.DEFAULT_THREAD_FACTORY_NAME);
             }
+
+            @Override
+            public String nestedThreadFactoryName() {
+                return ThreadFactoryUtil.DEFAULT_THREAD_FACTORY_NAME;
+            }
         });
-        return NullBuild.busy(this);
+        return next;
     }
 
     @Override
     public NullChain<Map<String, Object>> task(NullGroupTask nullGroupTask, String threadFactoryName) {
-        this.taskList.add(new NullTaskFunAbs() {
+        NullChainBase<Map<String, Object>> next = forkChain();
+        next.taskList.add(new NullTaskFunAbs() {
             @Override
             public boolean isHeavyTask() {
                 return true;
@@ -149,8 +168,13 @@ public class NullWorkFlowBase<T> extends NullFinalityBase<T> implements NullWork
                 }
                 return __task__(preValue,nullGroupTask, threadFactoryName);
             }
+
+            @Override
+            public String nestedThreadFactoryName() {
+                return threadFactoryName;
+            }
         });
-        return NullBuild.busy(this);
+        return next;
 
     }
 
@@ -168,7 +192,8 @@ public class NullWorkFlowBase<T> extends NullFinalityBase<T> implements NullWork
 
     @Override
     public NullChain<?> nfTask(NullGroupNfTask.NullTaskInfo nullTaskInfo, String threadFactoryName) {
-        this.taskList.add(new NullTaskFunAbs() {
+        NullChainBase<?> next = forkChain();
+        next.taskList.add(new NullTaskFunAbs() {
             @Override
             public boolean isHeavyTask() {
                 return true;
@@ -200,14 +225,15 @@ public class NullWorkFlowBase<T> extends NullFinalityBase<T> implements NullWork
                 }
             }
         });
-        return NullBuild.busy(this);
+        return next;
 
     }
 
 
     @Override
     public NullChain<Map<String, Object>> nfTasks(NullGroupNfTask nullGroupNfTask, String threadFactoryName) {
-        this.taskList.add(new NullTaskFunAbs() {
+        NullChainBase<Map<String, Object>> next = forkChain();
+        next.taskList.add(new NullTaskFunAbs() {
             @Override
             public boolean isHeavyTask() {
                 return true;
@@ -219,108 +245,218 @@ public class NullWorkFlowBase<T> extends NullFinalityBase<T> implements NullWork
                     linkLog.append(NFTASKS_Q).append("传参不能为空");
                     throw new NullChainException(linkLog.toString());
                 }
-                ThreadPoolExecutor executor = ThreadFactoryUtil.getExecutor(threadFactoryName);
-                NullGroupNfTask.NullTaskInfo[] list = nullGroupNfTask.getList();
-                //脚本内容不能是空
-                for (NullGroupNfTask.NullTaskInfo nullTaskInfo : list) {
-                    if (Null.is(nullTaskInfo.getNfContext())) {
-                        linkLog.append(NFTASKS_Q).append("脚本内容不能为空");
-                        throw new NullChainException(linkLog.toString());
-                    }
-                }
-                // 保存 linkLog 的快照，为每个并发任务创建独立的副本，避免并发修改问题
-                String linkLogSnapshot = linkLog.toString();
-                StackTraceElement[] stackTrace = Thread.currentThread().getStackTrace();
-                List<Future<?>> futures = new ArrayList<>();
-                Map<String, Object> nullChainMap = new ConcurrentHashMap<>();
-                for (NullGroupNfTask.NullTaskInfo nullTaskInfo : list) {
-                    // 为每个并发任务创建独立的 linkLog 副本和异常实例，避免并发修改
-                    StringBuilder taskLinkLog = new StringBuilder(linkLogSnapshot);
-                    // 为每个任务创建独立的异常实例，避免共享异常对象导致的信息覆盖问题
-                    NullChainException taskException = new NullChainException();
-                    Future<?> submit = executor.submit(() -> {
-                        try {
-                            Object run = __nfTask__(preValue,nullTaskInfo.getNfContext(), threadFactoryName, nullTaskInfo.getLogger(), nullTaskInfo.getParams());
-                            if (Null.is(run)) {
-                                return;
-                            }
-                            nullChainMap.put(nullTaskInfo.getKey(), run);
-                        } catch (Exception e) {
-                            taskException.setMessage(stackTrace, taskLinkLog.toString());
-                            e.addSuppressed(taskException);
-                            log.error("{}{}{}多任务脚本并发执行失败", taskLinkLog, TASK_Q, nullTaskInfo.getKey(), e);
-                        }
-                    });
-                    futures.add(submit);
-                }
-                //等待所有任务执行完毕
-                for (Future<?> future : futures) {
-                    try {
-                        future.get();
-                    } catch (Exception ignored) {
+                return __nfTasks__(preValue, nullGroupNfTask, threadFactoryName);
+            }
 
-                    }
-                }
-                linkLog.append(TASK_ARROW);
-                return NullBuild.noEmpty(nullChainMap);
+            @Override
+            public String nestedThreadFactoryName() {
+                return threadFactoryName;
             }
         });
-        return NullBuild.busy(this);
+        return next;
     }
 
 
+    /**
+     * 执行 Java 任务组。提交前完成键校验和重复预检；等待所有已提交子项结束后，
+     * 按输入顺序合并结果。任一子项失败则整组失败，不交付部分结果。
+     */
     private NullTaskList.NullNode <Map<String, Object>> __task__(Object preValue,NullGroupTask nullGroupTask, String threadFactoryName) {
-
-        ThreadPoolExecutor executor = ThreadFactoryUtil.getExecutor(threadFactoryName);
-        Map<String, Object> nullChainMap = new ConcurrentHashMap<>();
-        List<Future<?>> futures = new ArrayList<>();
         NullGroupTask.NullTaskInfo[] list = nullGroupTask.getList();
+        if (list == null) {
+            throw new NullChainException(linkLog.append(TASK_Q).append("任务组不能为空").toString());
+        }
+        Set<String> keys = new LinkedHashSet<>();
         for (NullGroupTask.NullTaskInfo nullTaskInfo : list) {
             if (StringUtil.isEmpty(nullTaskInfo.getTaskName())) {
                 linkLog.append(TASK_Q).append("任务名不能为空");
                 throw new NullChainException(linkLog.toString());
             }
+            if (!keys.add(nullTaskInfo.getTaskName())) {
+                throw new NullChainException(linkLog.append(TASK_Q)
+                        .append("任务组存在重复任务名: ").append(nullTaskInfo.getTaskName()).toString());
+            }
+        }
+        ThreadPoolExecutor executor = ThreadFactoryUtil.getExecutor(threadFactoryName);
+        if (executor == null) {
+            throw new NullChainException(linkLog.append(TASK_Q)
+                    .append("任务组线程池不存在: ").append(threadFactoryName).toString());
         }
         // 保存 linkLog 的快照，为每个并发任务创建独立的副本，避免并发修改问题
         String linkLogSnapshot = linkLog.toString();
-        StackTraceElement[] stackTrace = Thread.currentThread().getStackTrace();
+        List<String> acceptedKeys = new ArrayList<>();
+        List<Future<Object>> futures = new ArrayList<>();
+        NullChainException submissionError = null;
         for (NullGroupTask.NullTaskInfo nullTaskInfo : list) {
             String taskName = nullTaskInfo.getTaskName();
             Object[] params = nullTaskInfo.getParams();
-            NullTask nullTask = getNullTask(taskName);
-            // 为每个并发任务创建独立的 linkLog 副本和异常实例，避免并发修改
             StringBuilder taskLinkLog = new StringBuilder(linkLogSnapshot);
-            // 为每个任务创建独立的异常实例，避免共享异常对象导致的信息覆盖问题
-            NullChainException taskException = new NullChainException();
-            Future<?> submit = executor.submit(() -> {
-                try {
-                    Object run = taskRun((T)preValue, nullTask, taskLinkLog, params);
-                    if (Null.is(run)) {
-                        return;
-                    }
-                    nullChainMap.put(taskName, run);
-                }catch (Exception e) {
-                    taskException.setMessage(stackTrace, "{}{}", taskLinkLog, TASK_Q);
-                    e.addSuppressed(taskException);
-                    log.error("{}{}多任务并发执行失败:{}", taskLinkLog, TASK_Q, taskName, e);
-                }
-            });
-            futures.add(submit);
-        }
-        //等待所有任务执行完毕
-        for (Future<?> future : futures) {
             try {
-                future.get();
-            } catch (Exception ignored) {
-
+                NullTask nullTask = getNullTask(taskName);
+                if (executor.isShutdown()) {
+                    throw new RejectedExecutionException("任务组线程池已关闭: " + threadFactoryName);
+                }
+                Future<Object> submit = executor.submit(() -> {
+                    try {
+                        Object run = taskRun((T) preValue, nullTask, taskLinkLog, params);
+                        return Null.is(run) ? null : run;
+                    } catch (Exception e) {
+                        throw new NullChainException(e, taskLinkLog.append(TASK_Q)
+                                .append("任务组子项失败: ").append(taskName).toString());
+                    }
+                });
+                acceptedKeys.add(taskName);
+                futures.add(submit);
+            } catch (Throwable e) {
+                submissionError = new NullChainException(e, taskLinkLog.append(TASK_Q)
+                        .append("任务组提交失败: ").append(taskName).append(": ").append(e.getMessage()).toString());
+                break;
             }
         }
+        Map<String, Object> nullChainMap = new LinkedHashMap<>();
+        List<Throwable> failures = waitGroupFutures(futures, acceptedKeys, nullChainMap,
+                nullGroupTask.getClass().getName(), TASK_Q);
+        if (submissionError != null) {
+            addSuppressedFailures(submissionError, failures);
+            throw submissionError;
+        }
+        throwGroupFailures(failures, TASK_Q);
         linkLog.append(TASK_ARROW);
         return NullBuild.noEmpty(nullChainMap);
     }
 
+    /**
+     * 执行 NF 任务组。规则与 Java 任务组一致：预检键、等待全部已提交项、失败整组失败。
+     */
+    private NullTaskList.NullNode <Map<String, Object>> __nfTasks__(Object preValue, NullGroupNfTask nullGroupNfTask, String threadFactoryName) {
+        NullGroupNfTask.NullTaskInfo[] list = nullGroupNfTask.getList();
+        if (list == null) {
+            throw new NullChainException(linkLog.append(NFTASKS_Q).append("任务组不能为空").toString());
+        }
+        Set<String> keys = new LinkedHashSet<>();
+        //脚本内容不能是空
+        for (NullGroupNfTask.NullTaskInfo nullTaskInfo : list) {
+            if (Null.is(nullTaskInfo.getNfContext())) {
+                linkLog.append(NFTASKS_Q).append("脚本内容不能为空");
+                throw new NullChainException(linkLog.toString());
+            }
+            if (StringUtil.isEmpty(nullTaskInfo.getKey())) {
+                throw new NullChainException(linkLog.append(NFTASKS_Q)
+                        .append("任务键不能为空").toString());
+            }
+            if (!keys.add(nullTaskInfo.getKey())) {
+                throw new NullChainException(linkLog.append(NFTASKS_Q)
+                        .append("任务组存在重复任务键: ").append(nullTaskInfo.getKey()).toString());
+            }
+        }
+        ThreadPoolExecutor executor = ThreadFactoryUtil.getExecutor(threadFactoryName);
+        if (executor == null) {
+            throw new NullChainException(linkLog.append(NFTASKS_Q)
+                    .append("任务组线程池不存在: ").append(threadFactoryName).toString());
+        }
+        String linkLogSnapshot = linkLog.toString();
+        List<String> acceptedKeys = new ArrayList<>();
+        List<Future<Object>> futures = new ArrayList<>();
+        NullChainException submissionError = null;
+        for (NullGroupNfTask.NullTaskInfo nullTaskInfo : list) {
+            String key = nullTaskInfo.getKey();
+            StringBuilder taskLinkLog = new StringBuilder(linkLogSnapshot);
+            try {
+                if (executor.isShutdown()) {
+                    throw new RejectedExecutionException("任务组线程池已关闭: " + threadFactoryName);
+                }
+                Future<Object> submit = executor.submit(() -> {
+                    try {
+                        Object run = __nfTask__(preValue, nullTaskInfo.getNfContext(), threadFactoryName,
+                                nullTaskInfo.getLogger(), nullTaskInfo.getParams());
+                        return Null.is(run) ? null : run;
+                    } catch (Exception e) {
+                        throw new NullChainException(e, taskLinkLog.append(NFTASKS_Q)
+                                .append("任务组子项失败: ").append(key).toString());
+                    }
+                });
+                acceptedKeys.add(key);
+                futures.add(submit);
+            } catch (Throwable e) {
+                submissionError = new NullChainException(e, taskLinkLog.append(NFTASKS_Q)
+                        .append("任务组提交失败: ").append(key).append(": ").append(e.getMessage()).toString());
+                break;
+            }
+        }
+        Map<String, Object> nullChainMap = new LinkedHashMap<>();
+        List<Throwable> failures = waitGroupFutures(futures, acceptedKeys, nullChainMap,
+                nullGroupNfTask.getClass().getName(), NFTASKS_Q);
+        if (submissionError != null) {
+            addSuppressedFailures(submissionError, failures);
+            throw submissionError;
+        }
+        throwGroupFailures(failures, NFTASKS_Q);
+        linkLog.append(NFTASKS_ARROW);
+        return NullBuild.noEmpty(nullChainMap);
+    }
 
-    private Object __task__(Object preValue,String classPath, Object... params) {
+    /**
+     * 按输入顺序等待已提交子项。全部结束时把成功值写入结果；失败收集后由调用方统一报告。
+     * 等待被中断时立即恢复中断标志、取消剩余子项并抛出。
+     */
+    private List<Throwable> waitGroupFutures(List<Future<Object>> futures, List<String> keys,
+                                             Map<String, Object> results, String groupName,
+                                             String failureMarker) {
+        List<Throwable> failures = new ArrayList<>();
+        for (int i = 0; i < futures.size(); i++) {
+            try {
+                Object run = futures.get(i).get();
+                if (!Null.is(run)) {
+                    results.put(keys.get(i), run);
+                }
+            } catch (InterruptedException e) {
+                Thread.currentThread().interrupt();
+                for (int j = i; j < futures.size(); j++) {
+                    futures.get(j).cancel(true);
+                }
+                throw new NullChainException(e, linkLog.append(failureMarker)
+                        .append("任务组等待被中断: ").append(groupName).toString());
+            } catch (ExecutionException e) {
+                failures.add(e.getCause() == null ? e : e.getCause());
+            } catch (CancellationException e) {
+                failures.add(new NullChainException(e, linkLog.append(failureMarker)
+                        .append("任务组子项被取消: ").append(keys.get(i)).toString()));
+            }
+        }
+        return failures;
+    }
+
+    /**
+     * 按输入顺序报告失败：第一项为主异常，其余作为 suppressed 保留任务标识。
+     */
+    private void throwGroupFailures(List<Throwable> failures, String failureMarker) {
+        if (failures.isEmpty()) {
+            return;
+        }
+        Throwable first = failures.get(0);
+        NullChainException main = first instanceof NullChainException
+                ? (NullChainException) first
+                : new NullChainException(first, linkLog.append(failureMarker).append("任务组子项失败").toString());
+        for (int i = 1; i < failures.size(); i++) {
+            Throwable failure = failures.get(i);
+            NullChainException suppressed = failure instanceof NullChainException
+                    ? (NullChainException) failure
+                    : new NullChainException(failure, linkLog.append(failureMarker).append("任务组子项失败").toString());
+            main.addSuppressed(suppressed);
+        }
+        throw main;
+    }
+
+    private void addSuppressedFailures(Throwable main, List<Throwable> failures) {
+        for (Throwable failure : failures) {
+            if (failure != main) {
+                main.addSuppressed(failure);
+            }
+        }
+    }
+
+
+    private NullTaskList.NullNode __task__(Object preValue,String classPath, Object... params) {
         NullTask nullTask = getNullTask(classPath);
         try {
             Object run = taskRun((T)preValue, nullTask, linkLog, params);
@@ -329,7 +465,7 @@ public class NullWorkFlowBase<T> extends NullFinalityBase<T> implements NullWork
                 return NullBuild.empty();
             }
             linkLog.append(TASK_ARROW);
-            return run;
+            return NullBuild.noEmpty(run);
         }  catch (Exception e) {
             linkLog.append(TASK_Q).append(TASK_IN);
             throw NullReflectionKit.addRunErrorMessage(e, linkLog);
@@ -339,18 +475,12 @@ public class NullWorkFlowBase<T> extends NullFinalityBase<T> implements NullWork
     private NullTask getNullTask(String taskName) {
         NullTask nullTask = NullTaskFactory.getTask(taskName);
         if (nullTask == null) {
-            //如果没有找到那么尝试从系统的classLoader中加载
+            //如果没有找到那么尝试加载任务类：先不初始化校验类型，实例化后原子注册
             try {
-                Class<?> aClass1 = Class.forName(taskName);
-                //判断是否是NULLTask的子类
-                if (!NullTask.class.isAssignableFrom(aClass1)) {
-                    throw new NullChainException(linkLog.append(TASK_Q).append(taskName).append(" 不是NullTask的子类").toString());
-                }
-                //注入到任务工厂
-                NullTaskFactory.registerTask((Class<? extends NullTask>) aClass1);
-                nullTask = NullTaskFactory.getTask(taskName);
-            } catch (ClassNotFoundException e) {
-                throw new NullChainException(linkLog.append(TASK_Q).append(taskName).append(" 任务不存在").toString());
+                nullTask = NullTaskFactory.loadTaskByName(taskName);
+            } catch (NullChainException e) {
+                throw new NullChainException(e, linkLog.append(TASK_Q).append(taskName)
+                        .append(" 任务不存在或加载失败").toString());
             }
         }
         return nullTask;
