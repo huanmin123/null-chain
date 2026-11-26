@@ -1,6 +1,6 @@
 package com.gitee.huanminabc.test.nullchain.task;
 
-import com.gitee.huanminabc.jcommon.test.PathUtil;
+import com.gitee.huanminabc.jcommon.file.PathUtil;
 import com.gitee.huanminabc.nullchain.Null;
 import com.gitee.huanminabc.nullchain.common.NullGroupNfTask;
 import com.gitee.huanminabc.nullchain.common.NullGroupTask;

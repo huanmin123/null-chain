@@ -17,17 +17,14 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * SSE (Server-Sent Events) 测试Demo
  * 
- * <p>使用本地SSE服务器进行测试，运行前需要启动测试服务器：</p>
- * <pre>
- * cd null-chain-test/src/test/resources
- * node sse-server.js
- * </pre>
+ * <p>使用进程内本地SSE服务器进行测试，服务由测试基类在随机本地端口自动启动，
+ * 不需要外部进程或网络。</p>
  * 
  * <p>测试端点：</p>
  * <ul>
- *   <li>http://localhost:3000/sse - 返回JSON格式的data</li>
- *   <li>http://localhost:3000/sse-reconnect - 支持Last-Event-ID的重连测试</li>
- *   <li>http://localhost:3000/sse-disconnect - 模拟连接断开</li>
+ *   <li>/sse - 返回JSON格式的data</li>
+ *   <li>/sse-reconnect - 支持Last-Event-ID的重连测试</li>
+ *   <li>/sse-disconnect - 模拟连接断开</li>
  * </ul>
  * 
  * @author huanmin
@@ -121,7 +118,7 @@ public class SSETestDemo extends SSEBaseTest {
     }
 
     /**
-     * 测试JSON格式SSE接口（带终止条件） node sse-server.js  {@see  null-chain-test/src/test/resources/sse-server.js}
+     * 测试JSON格式SSE接口（带终止条件），使用本地 SSE 服务的 /sse 端点。
      * 在接收到3条消息后主动终止流，验证终止功能是否正常工作。</p>
      */
 //    @Test
@@ -192,7 +189,7 @@ public class SSETestDemo extends SSEBaseTest {
         };
 
         // 执行SSE请求（使用JSON解码器）
-        SSEController controller = Null.ofHttp("http://localhost:3000/sse")
+        SSEController controller = Null.ofHttp(BASE_URL + "/sse")
                 .connectTimeout(10, TimeUnit.SECONDS)
                 .readTimeout(30, TimeUnit.SECONDS)
                 .get()

@@ -1,5 +1,6 @@
 package com.gitee.huanminabc.nullchain.language.syntaxNode.blocknode;
 
+import com.gitee.huanminabc.nullchain.language.NfBreakException;
 import com.gitee.huanminabc.nullchain.language.NfCalculator;
 import com.gitee.huanminabc.nullchain.language.NfException;
 import com.gitee.huanminabc.nullchain.language.NfSyntaxException;
@@ -134,7 +135,7 @@ public class WhileSyntaxNode extends BlockSyntaxNode {
         // while循环体创建新作用域
         ParseScopeTracker tracker = NfSynta.getCurrentTracker();
         if (tracker != null) {
-            tracker.enterScope(ParseScopeTracker.ScopeType.BLOCK); // 进入while循环体作用域
+            tracker.enterScope(ParseScopeTracker.ScopeType.LOOP); // 进入while循环体作用域
         }
         try {
             List<SyntaxNode> syntaxNodes = NfSynta.buildMainStatement(tokenList, tracker);
@@ -178,12 +179,12 @@ public class WhileSyntaxNode extends BlockSyntaxNode {
                 break;
             }
 
-            boolean isTrue = false;
+            boolean isTrue;
             try {
                 Object result = NfCalculator.arithmetic(conditionBuilder.toString(), context);
-                if (result instanceof Boolean) {
-                    isTrue = (Boolean) result;
-                }
+                isTrue = SyntaxNodeUtil.requireBoolean(result, condition.get(0).getLine(), conditionBuilder.toString());
+            } catch (NfException e) {
+                throw e;
             } catch (Exception e) {
                 throw new NfException(e, "Line:{}  while表达式计算错误: {} ",
                     whileSyntaxNode.getLine(), conditionBuilder.toString());
@@ -197,13 +198,20 @@ public class WhileSyntaxNode extends BlockSyntaxNode {
             // 设置当前作用域为新创建的子作用域
             context.setCurrentScopeId(newScope.getScopeId());
 
-            if (childList != null) {
-                SyntaxNodeFactory.executeAll(childList, context);
+            try {
+                if (childList != null) {
+                    try {
+                        SyntaxNodeFactory.executeAll(childList, context);
+                    } catch (NfBreakException e) {
+                        // break 信号由最近的合法循环消费
+                        newScope.setBreak(true);
+                    }
+                }
+            } finally {
+                // 正常结束、return 或异常都必须恢复父作用域并移除本轮作用域
+                context.setCurrentScopeId(currentScopeId);
+                context.removeScope(newScope.getScopeId());
             }
-
-            // 恢复原作用域
-            context.setCurrentScopeId(currentScopeId);
-            context.removeScope(newScope.getScopeId());
 
             if (context.isGlobalBreakAll()) {
                 break;

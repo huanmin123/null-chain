@@ -225,11 +225,23 @@ public class SSEController {
      * @param newState 新状态
      */
     public void setConnectionState(SSEConnectionState newState) {
-        SSEConnectionState oldState = this.connectionState;
-        if (oldState != newState) {
+        if (newState == null) {
+            return;
+        }
+        synchronized (this) {
+            SSEConnectionState oldState = this.connectionState;
+            if (oldState == newState) {
+                return;
+            }
+            // CLOSED/FAILED 是终态：流读取线程在 close() 之后仍可能尝试把状态改为 CLOSING，
+            // 不能让已结束的连接回退到中间状态。
+            if (oldState == SSEConnectionState.CLOSED || oldState == SSEConnectionState.FAILED) {
+                log.debug("[SSE] 连接已结束，忽略状态变化: {} -> {}", oldState, newState);
+                return;
+            }
             this.connectionState = newState;
             log.debug("[SSE] 连接状态变化: {} -> {}", oldState, newState);
-            
+
             // 如果状态变为CLOSED或FAILED，触发完成信号（只触发一次）
             if ((newState == SSEConnectionState.CLOSED || newState == SSEConnectionState.FAILED) 
                     && completionSignaled.compareAndSet(false, true)) {

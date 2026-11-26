@@ -121,6 +121,25 @@ public class NfSynta {
         }
     }
 
+    /**
+     * 构建 Lambda 函数体。
+     *
+     * <p>Lambda 体属于函数边界：顶层 return 合法，break/continue 不能命中定义处的循环。
+     * 使用独立的解析作用域追踪器，避免把 Lambda 内部变量追加到外层脚本。</p>
+     *
+     * @param tokens Lambda 体 Token 列表（会被修改）
+     * @return 解析后的语法节点列表
+     */
+    public static List<SyntaxNode> buildLambdaBody(List<Token> tokens) {
+        ParseScopeTracker tracker = new ParseScopeTracker();
+        tracker.enterScope(ParseScopeTracker.ScopeType.FUNCTION);
+        try {
+            return buildMainStatement(tokens, tracker);
+        } finally {
+            tracker.exitScope();
+        }
+    }
+
     private static void syncRemainingTokens(List<Token> originalTokens, List<Token> workingTokens) {
         if (originalTokens == workingTokens) {
             return;

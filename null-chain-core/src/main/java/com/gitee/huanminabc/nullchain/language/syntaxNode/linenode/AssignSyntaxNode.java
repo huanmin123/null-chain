@@ -447,44 +447,29 @@ public class AssignSyntaxNode extends LineSyntaxNode {
             currentScope.addVariable(new NfVariableInfo(varName, instance, declaredType));
             return;
         }
-        // 检查表达式中是否包含模板字符串，如果有则先处理模板字符串
-        boolean hasTemplateString = false;
-        String templateStringValue = null;
-        for (Token expToken : expTokens) {
-            if (expToken.type == TokenType.TEMPLATE_STRING) {
-                hasTemplateString = true;
-                // 去除首尾的 ```，并处理占位符
-                templateStringValue = (String) DataType.realType(TokenType.TEMPLATE_STRING, expToken.value);
-                templateStringValue = EchoSyntaxNode.replaceTemplate(templateStringValue, context);
-                break;
-            }
-        }
-        
-        //计算表达式
-        StringBuilder exp = TokenUtil.mergeToken(expTokens);
+        //计算表达式；普通字符串和模板字符串的插值只在源码字面量层执行一次
         Object arithmetic;
         try {
-            // 如果表达式只包含模板字符串，直接使用处理后的值
-            if (hasTemplateString && expTokens.size() == 1 && expTokens.get(0).type == TokenType.TEMPLATE_STRING) {
-                arithmetic = templateStringValue;
-            } else {
-                arithmetic = NfCalculator.arithmetic(exp.toString(), context);
-                // 如果计算结果是字符串且包含占位符，进行替换
-                if (arithmetic instanceof String && ((String) arithmetic).contains("{") && ((String) arithmetic).contains("}")) {
-                    arithmetic = EchoSyntaxNode.replaceTemplate((String) arithmetic, context);
-                }
-            }
+            arithmetic = EchoSyntaxNode.evaluateExpression(expTokens, context);
         } catch (Exception e) {
             int line = valueTokens.get(0).line;
             throw new NfException(e, "Line:{} , syntax: {}", line, syntaxNode);
         }
         //判断类型值和类型是否一致（支持接口类型兼容性）
         Class<?> declaredType = resolveImportedType(context, declaredTypeAlias, importType, valueTokens.get(0).line, syntaxNode);
-        Class<?> actualType = arithmetic.getClass();
-        if (!declaredType.isAssignableFrom(actualType)) {
-            int line = valueTokens.get(0).line;
-            throw new NfException("Line:{} ,变量 {} 值类型和声明的型不匹配 {} vs {} ,syntax: {}", 
-                line, varName, importType, arithmetic.getClass(), syntaxNode);
+        if (arithmetic == null) {
+            // Fun 是可调用绑定，不允许赋值为 null，避免后续调用误命中残留引用
+            if (declaredType == com.gitee.huanminabc.nullchain.language.internal.FunRefInfo.class) {
+                throw new NfException("Line:{} ,变量 {} 的类型为 Fun，不能赋值为 null , syntax: {}",
+                    valueTokens.get(0).line, varName, syntaxNode);
+            }
+        } else {
+            Class<?> actualType = arithmetic.getClass();
+            if (!declaredType.isAssignableFrom(actualType)) {
+                int line = valueTokens.get(0).line;
+                throw new NfException("Line:{} ,变量 {} 值类型和声明的型不匹配 {} vs {} ,syntax: {}",
+                    line, varName, importType, arithmetic.getClass(), syntaxNode);
+            }
         }
         //将计算的值放入上下文，类型保持为声明的类型（如果是接口，保持接口类型）
         if (hasTypeDeclaration) {
@@ -492,8 +477,8 @@ public class AssignSyntaxNode extends LineSyntaxNode {
             // 新变量声明：添加到当前作用域
             currentScope.addVariable(new NfVariableInfo(varName, arithmetic, declaredType));
 
-            // 特殊处理：如果是 FunRefInfo 类型，还需要注册到 context 的 funRefMap 中
-            // 这样 preProcessFunctionCalls 才能识别函数引用变量的调用
+            // 特殊处理：如果是 FunRefInfo 类型，同步维护函数引用索引；
+            // 运行时解析仍以作用域中的变量绑定为准
             if (arithmetic instanceof com.gitee.huanminabc.nullchain.language.internal.FunRefInfo) {
                 com.gitee.huanminabc.nullchain.language.internal.FunRefInfo funRef =
                     (com.gitee.huanminabc.nullchain.language.internal.FunRefInfo) arithmetic;

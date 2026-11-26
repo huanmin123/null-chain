@@ -25,6 +25,12 @@
             <groupId>com.gitee.huanminabc</groupId>
             <artifactId>null-chain-core</artifactId>
         </dependency>
+        <!-- 源码通过 @Slf4j 直接使用 slf4j，扁平 POM 不再继承父 POM 的日志依赖 -->
+        <dependency>
+            <groupId>org.slf4j</groupId>
+            <artifactId>slf4j-api</artifactId>
+            <version>1.7.32</version>
+        </dependency>
     </dependencies>
 
 </project>

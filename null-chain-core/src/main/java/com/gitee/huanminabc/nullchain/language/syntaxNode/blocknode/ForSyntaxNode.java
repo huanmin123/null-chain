@@ -1,6 +1,7 @@
 package com.gitee.huanminabc.nullchain.language.syntaxNode.blocknode;
 
 import com.gitee.huanminabc.nullchain.common.NullConstants;
+import com.gitee.huanminabc.nullchain.language.NfBreakException;
 import com.gitee.huanminabc.nullchain.language.NfException;
 import com.gitee.huanminabc.nullchain.language.NfSyntaxException;
 import com.gitee.huanminabc.nullchain.language.NfSynta;
@@ -335,7 +336,7 @@ public class ForSyntaxNode extends BlockSyntaxNode {
         // for循环体创建新作用域
         ParseScopeTracker tracker = NfSynta.getCurrentTracker();
         if (tracker != null) {
-            tracker.enterScope(ParseScopeTracker.ScopeType.BLOCK); // 进入for循环体作用域
+            tracker.enterScope(ParseScopeTracker.ScopeType.LOOP); // 进入for循环体作用域
         }
         try {
             List<SyntaxNode> syntaxNodes = NfSynta.buildMainStatement(tokenList, tracker);
@@ -496,14 +497,23 @@ public class ForSyntaxNode extends BlockSyntaxNode {
             }
             // 创建子作用域
             NfContextScope newScope = context.createChildScope(currentScopeId, NfContextScopeType.FOR);
-            // 将i的值赋值；int 范围保持原有 Integer 语义，任一端点为 Long 时使用 Long
-            Object loopValue = longTyped ? (Object) j : (Object) (int) j;
-            Class<?> loopType = longTyped ? Long.class : Integer.class;
-            newScope.addVariable(new NfVariableInfo(i, loopValue, loopType));
-            // 执行子节点
-            SyntaxNodeFactory.executeAll(childList, context);
-            // 移除子作用域
-            context.removeScope(newScope.getScopeId());
+            try {
+                // 将i的值赋值；int 范围保持原有 Integer 语义，任一端点为 Long 时使用 Long
+                Object loopValue = longTyped ? (Object) j : (Object) (int) j;
+                Class<?> loopType = longTyped ? Long.class : Integer.class;
+                newScope.addVariable(new NfVariableInfo(i, loopValue, loopType));
+                // 执行子节点
+                try {
+                    SyntaxNodeFactory.executeAll(childList, context);
+                } catch (NfBreakException e) {
+                    // break 信号由最近的合法循环消费
+                    newScope.setBreak(true);
+                }
+            } finally {
+                // 正常结束、return 或异常都必须恢复父作用域并移除本轮作用域
+                context.setCurrentScopeId(currentScopeId);
+                context.removeScope(newScope.getScopeId());
+            }
 
             // 执行子节点后再次检查globalBreakAll标志（breakall可能在子节点中被触发）
             // 如果globalBreakAll被设置，立即跳出循环，不要执行后续的清除操作
@@ -633,15 +643,22 @@ public class ForSyntaxNode extends BlockSyntaxNode {
             }
             // 创建子作用域
             NfContextScope newScope = context.createChildScope(currentScopeId, NfContextScopeType.FOR);
-            // 将当前元素的值赋给循环变量
-            Class<?> itemClass = item != null ? item.getClass() : Object.class;
-            newScope.addVariable(new NfVariableInfo(itemName, item, itemClass));
-            // 执行子节点
-            if (childList != null) {
-                SyntaxNodeFactory.executeAll(childList, context);
+            try {
+                // 将当前元素的值赋给循环变量
+                Class<?> itemClass = item != null ? item.getClass() : Object.class;
+                newScope.addVariable(new NfVariableInfo(itemName, item, itemClass));
+                // 执行子节点
+                try {
+                    SyntaxNodeFactory.executeAll(childList, context);
+                } catch (NfBreakException e) {
+                    // break 信号由最近的合法循环消费
+                    newScope.setBreak(true);
+                }
+            } finally {
+                // 正常结束、return 或异常都必须恢复父作用域并移除本轮作用域
+                context.setCurrentScopeId(currentScopeId);
+                context.removeScope(newScope.getScopeId());
             }
-            // 移除子作用域
-            context.removeScope(newScope.getScopeId());
 
             // 执行子节点后再次检查globalBreakAll标志
             if (context.isGlobalBreakAll()) {
@@ -685,20 +702,27 @@ public class ForSyntaxNode extends BlockSyntaxNode {
             }
             // 创建子作用域
             NfContextScope newScope = context.createChildScope(currentScopeId, NfContextScopeType.FOR);
-            // 将键的值赋给键变量
-            Object key = entry.getKey();
-            Class<?> keyClass = key != null ? key.getClass() : Object.class;
-            newScope.addVariable(new NfVariableInfo(keyName, key, keyClass));
-            // 将值的值赋给值变量
-            Object value = entry.getValue();
-            Class<?> valueClass = value != null ? value.getClass() : Object.class;
-            newScope.addVariable(new NfVariableInfo(valueName, value, valueClass));
-            // 执行子节点
-            if (childList != null) {
-                SyntaxNodeFactory.executeAll(childList, context);
+            try {
+                // 将键的值赋给键变量
+                Object key = entry.getKey();
+                Class<?> keyClass = key != null ? key.getClass() : Object.class;
+                newScope.addVariable(new NfVariableInfo(keyName, key, keyClass));
+                // 将值的值赋给值变量
+                Object value = entry.getValue();
+                Class<?> valueClass = value != null ? value.getClass() : Object.class;
+                newScope.addVariable(new NfVariableInfo(valueName, value, valueClass));
+                // 执行子节点
+                try {
+                    SyntaxNodeFactory.executeAll(childList, context);
+                } catch (NfBreakException e) {
+                    // break 信号由最近的合法循环消费
+                    newScope.setBreak(true);
+                }
+            } finally {
+                // 正常结束、return 或异常都必须恢复父作用域并移除本轮作用域
+                context.setCurrentScopeId(currentScopeId);
+                context.removeScope(newScope.getScopeId());
             }
-            // 移除子作用域
-            context.removeScope(newScope.getScopeId());
 
             // 执行子节点后再次检查globalBreakAll标志
             if (context.isGlobalBreakAll()) {
@@ -748,15 +772,22 @@ public class ForSyntaxNode extends BlockSyntaxNode {
             }
             // 创建子作用域
             NfContextScope newScope = context.createChildScope(currentScopeId, NfContextScopeType.FOR);
-            // 将当前元素的值赋给循环变量
-            Class<?> itemClass = item != null ? item.getClass() : Object.class;
-            newScope.addVariable(new NfVariableInfo(itemName, item, itemClass));
-            // 执行子节点
-            if (childList != null) {
-                SyntaxNodeFactory.executeAll(childList, context);
+            try {
+                // 将当前元素的值赋给循环变量
+                Class<?> itemClass = item != null ? item.getClass() : Object.class;
+                newScope.addVariable(new NfVariableInfo(itemName, item, itemClass));
+                // 执行子节点
+                try {
+                    SyntaxNodeFactory.executeAll(childList, context);
+                } catch (NfBreakException e) {
+                    // break 信号由最近的合法循环消费
+                    newScope.setBreak(true);
+                }
+            } finally {
+                // 正常结束、return 或异常都必须恢复父作用域并移除本轮作用域
+                context.setCurrentScopeId(currentScopeId);
+                context.removeScope(newScope.getScopeId());
             }
-            // 移除子作用域
-            context.removeScope(newScope.getScopeId());
 
             // 执行子节点后再次检查globalBreakAll标志
             if (context.isGlobalBreakAll()) {

@@ -75,7 +75,13 @@ public class FunExeSyntaxNode extends LineSyntaxNode {
     @Override
     public boolean analystToken(List<Token> tokens) {
         //IDENTIFIER+DOT+IDENTIFIER+LPAREN
-        return tokens.get(0).type == TokenType.IDENTIFIER && tokens.get(1).type == TokenType.DOT && tokens.get(2).type == TokenType.IDENTIFIER && tokens.get(3).type == TokenType.LPAREN;
+        if (tokens == null || tokens.size() < 4) {
+            return false;
+        }
+        return tokens.get(0).type == TokenType.IDENTIFIER
+            && tokens.get(1).type == TokenType.DOT
+            && tokens.get(2).type == TokenType.IDENTIFIER
+            && tokens.get(3).type == TokenType.LPAREN;
     }
 
 

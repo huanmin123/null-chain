@@ -18,7 +18,9 @@ import lombok.EqualsAndHashCode;
 import org.slf4j.Logger;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
+import java.util.Map;
 
 /*
   echo语句 例如: echo "测试打印: ","____","123:{c}",\t,c,\t,123
@@ -115,12 +117,12 @@ public class EchoSyntaxNode extends LineSyntaxNode {
                     sb.append("\t");
                     break;
                 case STRING:
-                    //需要处理模版占位符{a}  把{a}替换成变量的值
-                    String value = token.value;
-                    //如果是模版占位符
-                    if (value.contains("{")&&value.contains("}")) {
-                        value = replaceTemplate(value, context);
-                    }
+                    // 普通引号字符串通过当前表达式惰性求值，保持与同级调用的源码顺序
+                    String literal = unwrapStringToken(token.value);
+                    String value = containsTemplateBraces(literal)
+                        ? NfCalculator.LITERAL_INTERPOLATOR_NAME + ".interpolate("
+                            + toJexlStringLiteral(literal) + ")"
+                        : toJexlStringLiteral(literal);
                     exp.append(value);
                     break;
                 case TEMPLATE_STRING:
@@ -176,6 +178,164 @@ public class EchoSyntaxNode extends LineSyntaxNode {
         return sb;
     }
 
+
+    /**
+     * 求值表达式 token。普通引号字面量和反引号模板都在源码字面量层处理一次，
+     * 其他表达式交给 NfCalculator；不会对求值结果再次插值。
+     */
+    public static Object evaluateExpression(List<Token> tokens, NfContext context) {
+        if (tokens == null || tokens.isEmpty()) {
+            return null;
+        }
+        if (tokens.size() == 1) {
+            Token token = tokens.get(0);
+            if (token.type == TokenType.STRING) {
+                return replaceLiteralTemplate(unwrapStringToken(token.value), context);
+            }
+            if (token.type == TokenType.TEMPLATE_STRING) {
+                return replaceTemplate(unwrapTemplateToken(token.value), context);
+            }
+        }
+        return NfCalculator.arithmetic(prepareExpression(tokens, context), context);
+    }
+
+    /**
+     * 将表达式中的源码字符串字面量处理为 JEXL 字符串字面量。
+     * 普通引号字面量通过当前表达式中的惰性插值器求值，保证占位符和同级调用
+     * 仍按源码顺序执行；反引号模板沿用原规则。
+     */
+    public static String prepareExpression(List<Token> tokens, NfContext context) {
+        if (tokens == null || tokens.isEmpty()) {
+            return "";
+        }
+        List<Token> renderedTokens = new ArrayList<>(tokens.size());
+        for (Token token : tokens) {
+            if (token.type == TokenType.STRING) {
+                String literal = unwrapStringToken(token.value);
+                String rendered = containsTemplateBraces(literal)
+                    ? NfCalculator.LITERAL_INTERPOLATOR_NAME + ".interpolate("
+                        + toJexlStringLiteral(literal) + ")"
+                    : toJexlStringLiteral(literal);
+                renderedTokens.add(new Token(TokenType.STRING, rendered, token.line));
+            } else if (token.type == TokenType.TEMPLATE_STRING) {
+                String rendered = replaceTemplate(unwrapTemplateToken(token.value), context);
+                renderedTokens.add(new Token(TokenType.TEMPLATE_STRING, toJexlStringLiteral(rendered), token.line));
+            } else {
+                renderedTokens.add(token);
+            }
+        }
+        return TokenUtil.mergeToken(renderedTokens).toString();
+    }
+
+    private static boolean containsTemplateBraces(String literal) {
+        return literal != null && (literal.indexOf('{') >= 0 || literal.indexOf('}') >= 0);
+    }
+
+    /**
+     * 普通单/双引号字符串的插值规则：
+     * 单花括号插值一次，双花括号表示字面花括号；插入值不再递归处理。
+     */
+    public static String replaceLiteralTemplate(String str, NfContext context) {
+        if (str == null || str.isEmpty()) {
+            return str;
+        }
+        StringBuilder result = new StringBuilder(str.length());
+        Map<String, String> evaluated = new HashMap<>();
+        int i = 0;
+        while (i < str.length()) {
+            char current = str.charAt(i);
+            if (current == '{') {
+                if (i + 1 < str.length() && str.charAt(i + 1) == '{') {
+                    result.append('{');
+                    i += 2;
+                    continue;
+                }
+                int end = str.indexOf('}', i + 1);
+                if (end < 0) {
+                    result.append(current);
+                    i++;
+                    continue;
+                }
+                String expression = str.substring(i + 1, end).trim();
+                String value = evaluated.get(expression);
+                if (value == null) {
+                    // 先按变量读取，避免 div 等 JEXL 运算符别名作为单个变量时被当成表达式
+                    NfVariableInfo variable = context.getVariable(expression);
+                    Object interpolationValue;
+                    if (variable != null) {
+                        interpolationValue = variable.getValue();
+                    } else {
+                        interpolationValue = NfCalculator.arithmetic(expression, context);
+                    }
+                    value = interpolationValue == null ? "" : String.valueOf(interpolationValue);
+                    evaluated.put(expression, value);
+                }
+                result.append(value);
+                i = end + 1;
+                continue;
+            }
+            if (current == '}' && i + 1 < str.length() && str.charAt(i + 1) == '}') {
+                result.append('}');
+                i += 2;
+                continue;
+            }
+            result.append(current);
+            i++;
+        }
+        return result.toString();
+    }
+
+    public static String unwrapStringToken(String tokenValue) {
+        if (tokenValue == null || tokenValue.length() < 2) {
+            return tokenValue;
+        }
+        char first = tokenValue.charAt(0);
+        char last = tokenValue.charAt(tokenValue.length() - 1);
+        if ((first == '"' || first == '\'') && first == last) {
+            return tokenValue.substring(1, tokenValue.length() - 1);
+        }
+        return tokenValue;
+    }
+
+    public static String unwrapTemplateToken(String tokenValue) {
+        if (tokenValue != null && tokenValue.startsWith("```") && tokenValue.endsWith("```")
+            && tokenValue.length() >= 6) {
+            return tokenValue.substring(3, tokenValue.length() - 3);
+        }
+        return tokenValue;
+    }
+
+    public static String toJexlStringLiteral(String value) {
+        if (value == null) {
+            return "\"\"";
+        }
+        StringBuilder escaped = new StringBuilder(value.length() + 8);
+        escaped.append('"');
+        for (int i = 0; i < value.length(); i++) {
+            char current = value.charAt(i);
+            switch (current) {
+                case '\\':
+                    escaped.append("\\\\");
+                    break;
+                case '"':
+                    escaped.append("\\\"");
+                    break;
+                case '\n':
+                    escaped.append("\\n");
+                    break;
+                case '\r':
+                    escaped.append("\\r");
+                    break;
+                case '\t':
+                    escaped.append("\\t");
+                    break;
+                default:
+                    escaped.append(current);
+            }
+        }
+        escaped.append('"');
+        return escaped.toString();
+    }
 
     /**
      * 传入一个字符串"123:{c} {b}"  将全部的模版替换为实际的值

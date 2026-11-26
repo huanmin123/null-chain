@@ -3,16 +3,12 @@ package com.gitee.huanminabc.nullchain.language;
 import com.gitee.huanminabc.jcommon.encryption.HashUtil;
 import com.gitee.huanminabc.jcommon.file.FileReadUtil;
 import com.gitee.huanminabc.nullchain.language.NfException;
-import com.gitee.huanminabc.nullchain.language.syntaxNode.SyntaxNode;
-import com.gitee.huanminabc.nullchain.language.token.Token;
 import com.github.benmanes.caffeine.cache.Cache;
 import com.github.benmanes.caffeine.cache.Caffeine;
-import com.github.benmanes.caffeine.cache.stats.CacheStats;
 import lombok.extern.slf4j.Slf4j;
 import org.slf4j.Logger;
 
 import java.io.File;
-import java.util.List;
 import java.util.Map;
 import java.util.concurrent.TimeUnit;
 
@@ -55,11 +51,11 @@ public class NfMain {
      * <p>key选择说明：</p>
      * <ul>
      *   <li>key: 脚本内容的MD5哈希值（32字符固定长度）</li>
-     *   <li>value: 解析后的语法节点列表</li>
+     *   <li>value: 编译成功的 NfProgram（语法节点、诊断和源信息）；失败产物不缓存</li>
      *   <li>内存优化：1000个脚本约32KB（vs 直接存储脚本内容可能几GB）</li>
      * </ul>
      */
-    private static final Cache<String, List<SyntaxNode>> syntaxCache = Caffeine.newBuilder()
+    private static final Cache<String, NfProgram> programCache = Caffeine.newBuilder()
         .maximumSize(1000)
         .expireAfterAccess(1, TimeUnit.HOURS)
         .build();
@@ -92,13 +88,10 @@ public class NfMain {
     public static Object run(String context, Logger logger, Map<String,Object> mainSystemContext) {
         //使用MD5哈希作为缓存key，减少内存占用
         String hash = HashUtil.md5(context);
-        //从缓存中获取语法节点，如果不存在则解析并缓存
+        //从缓存中获取编译产物，如果不存在则解析、校验并缓存
         //Caffeine会自动处理过期和容量限制
-        List<SyntaxNode> getSyntaxNodes = syntaxCache.get(hash, key -> {
-            List<Token> tokens = NfToken.tokens(context);
-            return NfSynta.buildMainStatement(tokens);
-        });
-        return NfRun.run(getSyntaxNodes, logger, mainSystemContext);
+        NfProgram program = compileForRun(context, hash);
+        return program.execute(logger, mainSystemContext);
     }
 
     /**
@@ -113,13 +106,30 @@ public class NfMain {
     public static Object run(String context, Logger logger, Map<String,Object> mainSystemContext, boolean enablePerformanceMonitoring) {
         //使用MD5哈希作为缓存key，减少内存占用
         String hash = HashUtil.md5(context);
-        //从缓存中获取语法节点，如果不存在则解析并缓存
+        //从缓存中获取编译产物，如果不存在则解析、校验并缓存
         //Caffeine会自动处理过期和容量限制
-        List<SyntaxNode> getSyntaxNodes = syntaxCache.get(hash, key -> {
-            List<Token> tokens = NfToken.tokens(context);
-            return NfSynta.buildMainStatement(tokens);
-        });
-        return NfRun.run(getSyntaxNodes, logger, mainSystemContext, enablePerformanceMonitoring);
+        NfProgram program = compileForRun(context, hash);
+        return program.execute(logger, mainSystemContext, enablePerformanceMonitoring);
+    }
+
+    /**
+     * 获取可执行程序：只缓存编译成功的产物。
+     *
+     * <p>编译失败时 {@link NfProgram#compile(String)} 会返回携带原始异常的失败产物，
+     * 该产物持有本次解析的异常实例，不能跨调用复用；这里不写入缓存，
+     * 每次 run 重新编译以获得独立的异常实例。编译成功的产物不含 error 诊断，
+     * 可以安全缓存并在多次执行间复用。</p>
+     */
+    private static NfProgram compileForRun(String context, String hash) {
+        NfProgram cached = programCache.getIfPresent(hash);
+        if (cached != null) {
+            return cached;
+        }
+        NfProgram program = NfProgram.compile(context);
+        if (!program.hasErrors()) {
+            programCache.put(hash, program);
+        }
+        return program;
     }
 
 }

@@ -22,6 +22,12 @@
             <groupId>com.gitee.huanminabc</groupId>
             <artifactId>null-chain-work</artifactId>
         </dependency>
+        <dependency>
+            <groupId>io.netty</groupId>
+            <artifactId>netty-codec-http</artifactId>
+            <version>4.1.70.Final</version>
+            <scope>test</scope>
+        </dependency>
 
     </dependencies>
 

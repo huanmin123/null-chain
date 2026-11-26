@@ -264,6 +264,19 @@ public class NullLinkLogTest {
     }
 
     @Test
+    public void testSingleNfTaskLinkLog() {
+        NullChain<?> chain = Null.of("test")
+                .nfTask(NullGroupNfTask.task("export $preValue + \"_nf\""), "default");
+
+        assertEquals("test_nf", chain.get());
+
+        String linkLog = getLinkLog(chain);
+        assertNotNull(linkLog);
+        assertTrue(linkLog.contains("nfTask->"),
+                "单个 NF 任务日志应包含 'nfTask->' 标记，实际日志: " + linkLog);
+    }
+
+    @Test
     public void testConcurrentNfTaskLinkLog() {
         String input = "test_input";
         

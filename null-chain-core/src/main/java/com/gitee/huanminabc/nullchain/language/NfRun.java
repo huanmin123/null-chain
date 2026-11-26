@@ -155,49 +155,42 @@ public class NfRun {
     }
 
     public static Object run(List<SyntaxNode> syntaxNodes, NfContext context, Logger logger, Map<String,Object> mainSystemContext) {
-        // 在执行前进行语法验证，提前发现语法错误
-        SyntaxValidator.validate(syntaxNodes);
-        
-        //初始化上下文和作用域
-        NfContextScope scope = prepareContext(context, logger, mainSystemContext);
-
-        try {
-            //执行语法节点
-            SyntaxNodeFactory.executeAll(syntaxNodes, context);
-            //获取结果并清理
-            return getResultAndClear(scope, context);
-        } catch (NfException e) {
-            rethrowTimeoutIfPresent(e);
-            throw e;
-        }
+        return runInternal(syntaxNodes, context, logger, mainSystemContext, true, false);
     }
-    
+
     /**
-     * 运行语法树（支持性能监控）
-     * 
-     * @param syntaxNodes 语法节点列表
-     * @param context 上下文
-     * @param logger 日志
-     * @param mainSystemContext 主系统上下文
-     * @param enablePerformanceMonitoring 是否启用性能监控
-     * @return 执行结果
+     * 运行已编译的语法树，跳过重复静态校验。
+     *
+     * <p>仅供 {@code NfProgram} 等已完成编译/校验的入口使用。直接传入语法节点的旧入口
+     * 仍应调用 {@link #run(List, NfContext, Logger, Map)}。</p>
      */
-    public static Object run(List<SyntaxNode> syntaxNodes, NfContext context, Logger logger, 
-                            Map<String,Object> mainSystemContext, boolean enablePerformanceMonitoring) {
+    public static Object runCompiled(List<SyntaxNode> syntaxNodes, NfContext context, Logger logger,
+                                     Map<String,Object> mainSystemContext) {
+        return runInternal(syntaxNodes, context, logger, mainSystemContext, false, false);
+    }
+
+    private static Object runInternal(List<SyntaxNode> syntaxNodes, NfContext context, Logger logger,
+                                      Map<String,Object> mainSystemContext, boolean validate,
+                                      boolean enablePerformanceMonitoring) {
         NfPerformanceMonitor monitor = enablePerformanceMonitoring ? new NfPerformanceMonitor() : null;
         NfPerformanceMonitor previousMonitor = context.getPerformanceMonitor();
-        
+        boolean executionStarted = false;
+        boolean cleared = false;
+
         if (monitor != null) {
             monitor.start();
         }
         context.setPerformanceMonitor(monitor);
 
         try {
-            // 在执行前进行语法验证，提前发现语法错误
-            SyntaxValidator.validate(syntaxNodes);
+            // 直接传入语法节点的旧入口保留执行前校验；已编译入口跳过重复校验
+            if (validate) {
+                SyntaxValidator.validate(syntaxNodes);
+            }
 
-            //初始化上下文和作用域
+            //初始化上下文和作用域；prepareContext 成功表示本次执行开始接管上下文
             NfContextScope scope = prepareContext(context, logger, mainSystemContext);
+            executionStarted = true;
 
             //执行语法节点（如果启用性能监控，传递monitor）
             if (monitor != null) {
@@ -214,13 +207,43 @@ public class NfRun {
                 }
             }
             //获取结果并清理
-            return getResultAndClear(scope, context);
-        } catch (NfException e) {
+            Object result = getResultAndClear(scope, context);
+            cleared = true;
+            return result;
+        } catch (RuntimeException | Error e) {
             rethrowTimeoutIfPresent(e);
             throw e;
         } finally {
+            // 执行开始后无论成功失败都完整清理上下文；校验或准备失败保留上下文
+            if (executionStarted && !cleared) {
+                context.clear();
+            }
             context.setPerformanceMonitor(previousMonitor);
         }
+    }
+
+    /**
+     * 运行语法树（支持性能监控）
+     *
+     * @param syntaxNodes 语法节点列表
+     * @param context 上下文
+     * @param logger 日志
+     * @param mainSystemContext 主系统上下文
+     * @param enablePerformanceMonitoring 是否启用性能监控
+     * @return 执行结果
+     */
+    public static Object run(List<SyntaxNode> syntaxNodes, NfContext context, Logger logger,
+                            Map<String,Object> mainSystemContext, boolean enablePerformanceMonitoring) {
+        return runInternal(syntaxNodes, context, logger, mainSystemContext, true, enablePerformanceMonitoring);
+    }
+
+    /**
+     * 运行已编译的语法树（支持性能监控），跳过重复静态校验。
+     */
+    public static Object runCompiled(List<SyntaxNode> syntaxNodes, NfContext context, Logger logger,
+                                     Map<String,Object> mainSystemContext,
+                                     boolean enablePerformanceMonitoring) {
+        return runInternal(syntaxNodes, context, logger, mainSystemContext, false, enablePerformanceMonitoring);
     }
 
     //运行语法树

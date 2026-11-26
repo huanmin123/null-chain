@@ -2,6 +2,8 @@ package com.gitee.huanminabc.test.nullchain.leaf.http;
 
 import com.gitee.huanminabc.nullchain.Null;
 import com.gitee.huanminabc.nullchain.enums.OkHttpPostEnum;
+import com.gitee.huanminabc.nullchain.leaf.http.HttpStatusException;
+import com.gitee.huanminabc.test.nullchain.leaf.http.support.LocalHttpBinServer;
 import lombok.Data;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Test;
@@ -21,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * NullHttp HTTP 请求功能测试类
  * 
- * <p>使用 httpbin.org 作为测试服务，测试各种 HTTP 请求功能：
+ * <p>使用本地 httpbin 兼容服务，测试各种 HTTP 请求功能：
  * - GET/POST/PUT/DELETE 请求
  * - Headers 测试
  * - Cookie 测试
@@ -34,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 public class NullHttpSmokeTest {
 
-    private static final String HTTPBIN_BASE_URL = "https://httpbin.org";
+    private static final String HTTPBIN_BASE_URL = LocalHttpBinServer.baseUrl();
     // 定义响应对象
     @Data
     public  static class HttpBinPostResponse {
@@ -99,7 +101,7 @@ public class NullHttpSmokeTest {
 
         assertNotNull(response, "GET 请求响应不应该为空");
         assertTrue(response.contains("\"url\""), "响应应该包含 url 字段");
-        assertTrue(response.contains("httpbin.org/get"), "响应应该包含请求的 URL");
+        assertTrue(response.contains("/get"), "响应应该包含请求的 URL");
     }
 
     /**
@@ -388,14 +390,13 @@ public class NullHttpSmokeTest {
             // 200 状态码可能返回空响应体，这是正常的
         });
 
-        // 测试 404 Not Found - 验证不抛异常
-        assertDoesNotThrow(() -> {
-            Null.ofHttp(HTTPBIN_BASE_URL + "/status/404")
-                    .get()
-                    .toSTR()
-                    .orElseNull();
-            // 404 可能返回空或错误信息，这里只验证不抛异常
-        });
+        // 2.0 契约：非 2xx 默认失败，异常携带实际状态码
+        HttpStatusException notFound = assertThrows(HttpStatusException.class, () ->
+                Null.ofHttp(HTTPBIN_BASE_URL + "/status/404")
+                        .get()
+                        .toSTR()
+                        .orElseNull());
+        assertEquals(404, notFound.getStatusCode());
     }
 
     // ========== 复杂场景测试 ==========
@@ -477,23 +478,22 @@ public class NullHttpSmokeTest {
      */
     @Test
     public void testMoreStatusCodes() {
-        // 测试 500 Internal Server Error - 验证不抛异常
-        assertDoesNotThrow(() -> {
-            Null.ofHttp(HTTPBIN_BASE_URL + "/status/500")
-                    .get()
-                    .toSTR()
-                    .orElseNull();
-        });
+        // 2.0 契约：500/503 默认失败，异常携带实际状态码
+        HttpStatusException internalError = assertThrows(HttpStatusException.class, () ->
+                Null.ofHttp(HTTPBIN_BASE_URL + "/status/500")
+                        .get()
+                        .toSTR()
+                        .orElseNull());
+        assertEquals(500, internalError.getStatusCode());
 
-        // 测试 503 Service Unavailable - 验证不抛异常
-        assertDoesNotThrow(() -> {
-            Null.ofHttp(HTTPBIN_BASE_URL + "/status/503")
-                    .get()
-                    .toSTR()
-                    .orElseNull();
-        });
+        HttpStatusException unavailable = assertThrows(HttpStatusException.class, () ->
+                Null.ofHttp(HTTPBIN_BASE_URL + "/status/503")
+                        .get()
+                        .toSTR()
+                        .orElseNull());
+        assertEquals(503, unavailable.getStatusCode());
 
-        // 测试 201 Created - 验证不抛异常
+        // 测试 201 Created - 2xx 不抛异常
         assertDoesNotThrow(() -> {
             Null.ofHttp(HTTPBIN_BASE_URL + "/status/201")
                     .get()
@@ -765,7 +765,7 @@ public class NullHttpSmokeTest {
 
         assertNotNull(response, "转换后的对象不应该为空");
         assertNotNull(response.url, "url 字段不应该为空");
-        assertTrue(response.url.contains("httpbin.org/get"), "url 应该包含请求的地址");
+        assertTrue(response.url.contains("/get"), "url 应该包含请求的地址");
     }
 
 

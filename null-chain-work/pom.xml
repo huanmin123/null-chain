@@ -23,5 +23,11 @@
             <groupId>com.gitee.huanminabc</groupId>
             <artifactId>null-chain-core</artifactId>
         </dependency>
+        <!-- 源码直接使用 jcommon；扁平 POM 不再继承父 POM 的同名依赖 -->
+        <dependency>
+            <groupId>com.gitee.huanminabc</groupId>
+            <artifactId>jcommon</artifactId>
+            <version>${jcommon-version}</version>
+        </dependency>
     </dependencies>
 </project>

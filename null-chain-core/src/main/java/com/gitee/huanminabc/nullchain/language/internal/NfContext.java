@@ -387,6 +387,40 @@ public class NfContext {
     }
 
     /**
+     * 获取当前作用域链上可见变量的信息快照，保留函数引用标记和类型。
+     * 用于脱离原上下文执行的 Lambda/函数引用代理，避免回调读取脚本全局变量时丢失绑定。
+     */
+    public Map<String, NfVariableInfo> getVisibleVariableInfos() {
+        checkCleared();
+        if (currentScopeId == null) {
+            return Collections.emptyMap();
+        }
+
+        ScopeChainState chainState = collectScopeChainState(currentScopeId);
+        Map<String, NfVariableInfo> visibleVariables =
+            new HashMap<>(Math.max(16, chainState.estimatedSize * 2));
+        for (int i = chainState.scopes.size() - 1; i >= 0; i--) {
+            NfContextScope scope = chainState.scopes.get(i);
+            Map<String, NfVariableInfo> variables = scope.getValue();
+            if (variables == null || variables.isEmpty()) {
+                continue;
+            }
+            for (Map.Entry<String, NfVariableInfo> entry : variables.entrySet()) {
+                NfVariableInfo variable = entry.getValue();
+                String name = variable.getName() == null ? entry.getKey() : variable.getName();
+                visibleVariables.put(entry.getKey(), new NfVariableInfo(
+                    name,
+                    variable.getValue(),
+                    variable.getType(),
+                    variable.isFunctionReference(),
+                    variable.getFunRefInfo()
+                ));
+            }
+        }
+        return Collections.unmodifiableMap(visibleVariables);
+    }
+
+    /**
      * 获取已解析的导入类型快照。
      * 仅在 importMap 发生变更时重新构建，避免每次表达式计算都重复 Class 解析。
      */
@@ -854,7 +888,54 @@ public class NfContext {
     }
 
     /**
-     * 添加函数引用
+     * 获取当前词法作用域链上可见的函数引用。
+     *
+     * <p>函数引用变量必须像普通变量一样沿作用域链解析，不能从全局 {@link #funRefMap}
+     * 回退命中其他函数的参数或局部引用。Lambda 闭包捕获的 FunRefInfo 以普通值保存，
+     * 因此同时识别变量值和函数引用元数据。</p>
+     *
+     * @param varName 变量名
+     * @return 可见的函数引用，没有可见绑定或绑定不是函数引用时返回 null
+     */
+    public FunRefInfo getVisibleFunRef(String varName) {
+        checkCleared();
+        NfVariableInfo variable = getVariable(varName);
+        if (variable == null) {
+            return null;
+        }
+        if (variable.getFunRefInfo() != null) {
+            return variable.getFunRefInfo();
+        }
+        Object value = variable.getValue();
+        return value instanceof FunRefInfo ? (FunRefInfo) value : null;
+    }
+
+    /**
+     * 检查当前词法作用域链上是否存在指定名称的函数引用绑定。
+     *
+     * <p>只有 Fun 变量、参数或值为 {@link FunRefInfo} 的绑定才遮蔽同名函数；
+     * 普通标量变量不参与函数名解析，避免局部变量意外阻断全局函数调用。</p>
+     *
+     * @param varName 变量名
+     * @return 存在可见函数引用绑定时返回 true
+     */
+    public boolean hasVisibleFunctionReference(String varName) {
+        checkCleared();
+        NfVariableInfo variable = getVariable(varName);
+        if (variable == null) {
+            return false;
+        }
+        return variable.isFunctionReference()
+            || variable.getFunRefInfo() != null
+            || variable.getValue() instanceof FunRefInfo
+            || variable.getType() == FunRefInfo.class;
+    }
+
+    /**
+     * 维护函数引用索引。
+     *
+     * <p>运行时 Fun 调用必须用 {@link #getVisibleFunRef(String)} 按词法作用域解析；
+     * 本索引不作为普通运行时的回退来源，避免命中其他函数的参数或局部引用。</p>
      *
      * @param varName 变量名
      * @param funRef 函数引用信息

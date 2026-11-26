@@ -522,16 +522,15 @@ public class SyntaxNodeComprehensiveTest {
     
     /**
      * 测试Break异常情况 - 不在for循环内
+     * 2.0 起循环外的 break 在解析阶段报错，不再等到执行期。
      */
     @Test
     public void testBreakOutsideFor() {
         String file = TestUtil.readFile("syntax/break_error_outside_for.nf");
         List<com.gitee.huanminabc.nullchain.language.token.Token> tokens = NfToken.tokens(file);
-        List<SyntaxNode> syntaxNodes = NfSynta.buildMainStatement(tokens);
-        
-        NfContext context = new NfContext();
-        assertThrows(NfException.class, () -> {
-            NfRun.run(syntaxNodes, context, log, null);
+
+        assertThrows(NfSyntaxException.class, () -> {
+            NfSynta.buildMainStatement(tokens);
         });
         log.info("Break不在for循环内异常测试通过");
     }

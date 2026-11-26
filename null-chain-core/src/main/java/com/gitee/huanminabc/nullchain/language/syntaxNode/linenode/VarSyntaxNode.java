@@ -423,10 +423,10 @@ public class VarSyntaxNode extends LineSyntaxNode {
             }
 
             // 计算函数调用表达式
-            StringBuilder exp = TokenUtil.mergeToken(expTokens);
+            String exp = EchoSyntaxNode.prepareExpression(expTokens, context);
             Object returnValue;
             try {
-                returnValue = NfCalculator.arithmetic(exp.toString(), context);
+                returnValue = NfCalculator.arithmetic(exp, context);
             } catch (Exception e) {
                 int line = valueTokens.get(0).line;
                 throw new NfException(e, "Line:{} ,函数调用表达式计算错误 , syntax: {}", line, syntaxNode);
@@ -453,7 +453,11 @@ public class VarSyntaxNode extends LineSyntaxNode {
 
                 Class<?> declaredType;
                 if (typeName == null) {
-                    // 没有指定类型，使用实际值的类型
+                    // 没有指定类型时无法从 null 推断，必须给出可诊断错误
+                    if (value == null) {
+                        throw nullTypeInferenceException(name, syntaxNode.getLine(), syntaxNode);
+                    }
+                    // 使用实际值的类型
                     declaredType = value.getClass();
                 } else {
                     // 指定了类型，需要验证类型兼容性
@@ -464,6 +468,10 @@ public class VarSyntaxNode extends LineSyntaxNode {
                     }
 
                     declaredType = resolveImportedType(context, typeName, importTypeName, syntaxNode.getLine(), syntaxNode);
+                    if (declaredType == com.gitee.huanminabc.nullchain.language.internal.FunRefInfo.class && value == null) {
+                        throw new NfException("Line:{} ,变量 {} 的类型为 Fun，不能赋值为 null , syntax: {}",
+                            syntaxNode.getLine(), name, syntaxNode);
+                    }
                     // 验证类型兼容性
                     if (value != null && !declaredType.isAssignableFrom(value.getClass())) {
                         throw new NfException("Line:{} ,变量 {} 值类型和声明的类型不匹配 {} vs {} ,syntax: {}",
@@ -531,33 +539,10 @@ public class VarSyntaxNode extends LineSyntaxNode {
             return; // 处理完成，直接返回
         }
 
-        // 检查表达式中是否包含模板字符串，如果有则先处理模板字符串
-        boolean hasTemplateString = false;
-        String templateStringValue = null;
-        for (Token expToken : expTokens) {
-            if (expToken.type == TokenType.TEMPLATE_STRING) {
-                hasTemplateString = true;
-                // 去除首尾的 ```，并处理占位符
-                templateStringValue = (String) DataType.realType(TokenType.TEMPLATE_STRING, expToken.value);
-                templateStringValue = EchoSyntaxNode.replaceTemplate(templateStringValue, context);
-                break;
-            }
-        }
-
-        // 计算表达式
-        StringBuilder exp = TokenUtil.mergeToken(expTokens);
+        // 计算表达式；普通字符串和模板字符串的插值只在源码字面量层执行一次
         Object arithmetic;
         try {
-            // 如果表达式只包含模板字符串，直接使用处理后的值
-            if (hasTemplateString && expTokens.size() == 1 && expTokens.get(0).type == TokenType.TEMPLATE_STRING) {
-                arithmetic = templateStringValue;
-            } else {
-                arithmetic = NfCalculator.arithmetic(exp.toString(), context);
-                // 如果计算结果是字符串且包含占位符，进行替换
-                if (arithmetic instanceof String && ((String) arithmetic).contains("{") && ((String) arithmetic).contains("}")) {
-                    arithmetic = EchoSyntaxNode.replaceTemplate((String) arithmetic, context);
-                }
-            }
+            arithmetic = EchoSyntaxNode.evaluateExpression(expTokens, context);
         } catch (Exception e) {
             int line = valueTokens.get(0).line;
             throw new NfException(e, "Line:{} ,表达式计算错误 , syntax: {}", line, syntaxNode);
@@ -566,17 +551,24 @@ public class VarSyntaxNode extends LineSyntaxNode {
         // 确定最终类型
         Class<?> declaredType;
         if (hasManualType) {
-            // 手动指定类型：使用指定的类型
+            // 手动指定类型：使用指定的类型，null 允许绑定并保持声明类型
             declaredType = resolveImportedType(context, declaredTypeAlias, importType, valueTokens.get(0).line, syntaxNode);
-            // 验证类型兼容性
-            Class<?> actualType = arithmetic.getClass();
-            if (!declaredType.isAssignableFrom(actualType)) {
+            if (declaredType == com.gitee.huanminabc.nullchain.language.internal.FunRefInfo.class && arithmetic == null) {
+                throw new NfException("Line:{} ,变量 {} 的类型为 Fun，不能赋值为 null , syntax: {}",
+                    valueTokens.get(0).line, varName, syntaxNode);
+            }
+            // 非 null 值验证类型兼容性
+            if (arithmetic != null && !declaredType.isAssignableFrom(arithmetic.getClass())) {
                 int line = valueTokens.get(0).line;
                 throw new NfException("Line:{} ,变量 {} 值类型和声明的类型不匹配 {} vs {} ,syntax: {}",
                     line, varName, importType, arithmetic.getClass(), syntaxNode);
             }
         } else {
-            // 自动类型推导：使用表达式计算结果的类型
+            // 自动类型推导：无法从 null 推断类型
+            if (arithmetic == null) {
+                throw nullTypeInferenceException(varName, valueTokens.get(0).line, syntaxNode);
+            }
+            // 使用表达式计算结果的类型
             declaredType = arithmetic.getClass();
         }
 
@@ -598,6 +590,12 @@ public class VarSyntaxNode extends LineSyntaxNode {
         } catch (NfException e) {
             throw new NfException(e, "Line:{} ,未找到类型 {} , syntax: {}", line, importType, syntaxNode);
         }
+    }
+
+    private NfException nullTypeInferenceException(String varName, int line, SyntaxNode syntaxNode) {
+        return new NfException(
+            "Line:{} ,无法推断变量 {} 的类型：值为 null，请在声明中标注类型，例如 var {}:String = ... , syntax: {}",
+            line, varName, varName, syntaxNode);
     }
 
     /**

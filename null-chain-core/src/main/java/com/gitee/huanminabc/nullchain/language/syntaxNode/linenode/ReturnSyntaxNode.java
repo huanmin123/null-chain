@@ -4,12 +4,14 @@ import com.gitee.huanminabc.nullchain.language.NfCalculator;
 import com.gitee.huanminabc.nullchain.language.NfException;
 import com.gitee.huanminabc.nullchain.language.NfReturnException;
 import com.gitee.huanminabc.nullchain.language.NfSynta;
+import com.gitee.huanminabc.nullchain.language.NfSyntaxException;
 import com.gitee.huanminabc.nullchain.language.internal.FunDefInfo;
 import com.gitee.huanminabc.nullchain.language.internal.FunRefInfo;
 import com.gitee.huanminabc.nullchain.language.internal.FunTypeInfo;
 import com.gitee.huanminabc.nullchain.language.internal.NfContext;
 import com.gitee.huanminabc.nullchain.language.internal.NfContextScope;
 import com.gitee.huanminabc.nullchain.language.internal.NfContextScopeType;
+import com.gitee.huanminabc.nullchain.language.internal.ParseScopeTracker;
 import com.gitee.huanminabc.nullchain.language.syntaxNode.LineSyntaxNode;
 import com.gitee.huanminabc.nullchain.language.syntaxNode.SyntaxNode;
 import com.gitee.huanminabc.nullchain.language.syntaxNode.SyntaxNodeType;
@@ -74,6 +76,19 @@ public class ReturnSyntaxNode extends LineSyntaxNode {
 
         // 去掉注释
         SyntaxNodeUtil.removeComments(newToken);
+
+        // 顶层 return 在解析期拒绝，包括未执行分支中的 return；Lambda 体按函数边界处理
+        ParseScopeTracker tracker = NfSynta.getCurrentTracker();
+        if (tracker != null && !tracker.isInFunction()) {
+            throw new NfSyntaxException(
+                newToken.get(0).getLine(),
+                "return语句位置错误",
+                "return 只能出现在函数或 Lambda 内部",
+                TokenUtil.mergeToken(newToken).toString(),
+                "请将顶层 return 改为 export，或把需要返回的逻辑移入函数/Lambda"
+            );
+        }
+
         ReturnSyntaxNode returnSyntaxNode = new ReturnSyntaxNode(SyntaxNodeType.RETURN_EXP);
         returnSyntaxNode.setValue(newToken);
         // 设置行号
@@ -99,15 +114,14 @@ public class ReturnSyntaxNode extends LineSyntaxNode {
         List<Token> expTokens = valueTokens.subList(1, valueTokens.size());
 
         if (expTokens.isEmpty()) {
-            // 没有返回值，返回null
-            // 找到函数作用域（ALL类型）而不是当前作用域（可能是IF作用域）
+            // 没有返回值：记录 null 并立即退出当前函数或 Lambda
             NfContextScope functionScope = context.findByTypeScope(NfContextScopeType.ALL);
             if (functionScope == null) {
                 functionScope = context.getCurrentScope();
             }
             functionScope.addVariable(new com.gitee.huanminabc.nullchain.language.internal.NfVariableInfo(
                 "$__return__", null, Object.class));
-            return;
+            throw new NfReturnException(syntaxNode.getLine());
         }
 
         // 解析返回值（支持多返回值，用逗号分割）
@@ -154,9 +168,11 @@ public class ReturnSyntaxNode extends LineSyntaxNode {
             functionScope = context.getCurrentScope();
         }
         if (returnValues.size() == 1) {
-            // 单返回值
+            // 单返回值：null 使用 Object.class 作为类型元数据，避免裸 NPE
+            Object returnValue = returnValues.get(0);
+            Class<?> returnType = returnValue != null ? returnValue.getClass() : Object.class;
             functionScope.addVariable(new com.gitee.huanminabc.nullchain.language.internal.NfVariableInfo(
-                "$__return__", returnValues.get(0), returnValues.get(0).getClass()));
+                "$__return__", returnValue, returnType));
         } else {
             // 多返回值，使用List存储
             functionScope.addVariable(new com.gitee.huanminabc.nullchain.language.internal.NfVariableInfo(
@@ -177,48 +193,26 @@ public class ReturnSyntaxNode extends LineSyntaxNode {
      * @return 计算结果
      */
     private Object evaluateReturnValue(List<Token> expTokens, NfContext context, int line) {
-        // 检查是否是 Lambda 表达式 (params) -> { body }
-        boolean hasLambda = false;
-        int lparenIndex = -1;
-        int rparenIndex = -1;
-        int arrowIndex = -1;
-        int lbraceIndex = -1;
-        int rbraceIndex = -1;
-
-        for (int i = 0; i < expTokens.size(); i++) {
-            Token token = expTokens.get(i);
-            if (token.type == TokenType.LPAREN && lparenIndex == -1) {
-                lparenIndex = i;
-            } else if (token.type == TokenType.RPAREN && lparenIndex != -1 && rparenIndex == -1) {
-                rparenIndex = i;
-            } else if (token.type == TokenType.ARROW && rparenIndex != -1 && arrowIndex == -1) {
-                arrowIndex = i;
-            } else if (token.type == TokenType.LBRACE && arrowIndex != -1 && lbraceIndex == -1) {
-                lbraceIndex = i;
-            } else if (token.type == TokenType.RBRACE && lbraceIndex != -1) {
-                rbraceIndex = i;
-                // 找到完整的 Lambda 表达式
-                hasLambda = true;
-                break;
-            }
-        }
-
-        if (hasLambda && lparenIndex >= 0 && rparenIndex >= 0 && arrowIndex > 0 && lbraceIndex >= 0 && rbraceIndex >= 0) {
-            // 是完整的 Lambda 表达式：(params) -> { body }
-            // 使用 LambdaSyntaxNode 来解析
-            return parseLambdaInReturn(expTokens, lparenIndex, rparenIndex, lbraceIndex, rbraceIndex, context, line);
+        // 只有整个 return 表达式恰好是 Lambda 时才按 Lambda 返回处理。
+        // 不能因为表达式中任意位置出现 "(...) -> {...}" 就把整段截成 Lambda，
+        // 否则 return javaMethod((x) -> {...}, 1) 会静默丢弃外层调用。
+        int[] lambdaBounds = findWholeLambdaBounds(expTokens);
+        if (lambdaBounds != null) {
+            return parseLambdaInReturn(expTokens, lambdaBounds[0], lambdaBounds[1],
+                lambdaBounds[2], lambdaBounds[3], context, line);
         }
 
         // 检查是否是单个标识符（可能是函数名或函数引用变量）
         if (expTokens.size() == 1 && expTokens.get(0).type == TokenType.IDENTIFIER) {
             String funcName = expTokens.get(0).value;
-            if (context.hasFunction(funcName)) {
+            FunRefInfo visibleFunRef = context.getVisibleFunRef(funcName);
+            if (visibleFunRef != null) {
+                // 返回可见的函数引用变量
+                return visibleFunRef;
+            }
+            if (!context.hasVisibleFunctionReference(funcName) && context.hasFunction(funcName)) {
                 // 返回已定义函数的引用
                 return createFunctionRef(funcName, context);
-            }
-            if (context.hasFunRef(funcName)) {
-                // 返回已存在的函数引用变量
-                return context.getFunRef(funcName);
             }
         }
 
@@ -226,6 +220,85 @@ public class ReturnSyntaxNode extends LineSyntaxNode {
         StringBuilder exp = TokenUtil.mergeToken(expTokens);
         return NfCalculator.arithmetic(exp.toString(), context);
     }
+
+    /**
+     * 判断表达式是否整体是 {@code (params) -> { body }}，允许整体外层再包任意层括号。
+     *
+     * @return {LPAREN, RPAREN, LBRACE, RBRACE} 下标；不是整体 Lambda 时返回 null
+     */
+    private static int[] findWholeLambdaBounds(List<Token> tokens) {
+        int start = nextMeaningfulIndex(tokens, 0);
+        int end = previousMeaningfulIndex(tokens, tokens.size());
+        while (start >= 0 && end >= 0 && start < end
+            && tokens.get(start).type == TokenType.LPAREN
+            && tokens.get(end).type == TokenType.RPAREN) {
+            int close = findMatchingToken(tokens, start, TokenType.LPAREN, TokenType.RPAREN);
+            if (close != end) {
+                break;
+            }
+            start = nextMeaningfulIndex(tokens, start + 1);
+            end = previousMeaningfulIndex(tokens, end);
+        }
+        if (start < 0 || end < 0 || tokens.get(start).type != TokenType.LPAREN) {
+            return null;
+        }
+
+        int rparen = findMatchingToken(tokens, start, TokenType.LPAREN, TokenType.RPAREN);
+        if (rparen < 0) {
+            return null;
+        }
+        int arrow = nextMeaningfulIndex(tokens, rparen + 1);
+        if (arrow < 0 || arrow > end || tokens.get(arrow).type != TokenType.ARROW) {
+            return null;
+        }
+        int lbrace = nextMeaningfulIndex(tokens, arrow + 1);
+        if (lbrace < 0 || lbrace > end || tokens.get(lbrace).type != TokenType.LBRACE) {
+            return null;
+        }
+        int rbrace = findMatchingToken(tokens, lbrace, TokenType.LBRACE, TokenType.RBRACE);
+        if (rbrace != end) {
+            return null;
+        }
+        return new int[]{start, rparen, lbrace, rbrace};
+    }
+
+    private static int findMatchingToken(List<Token> tokens, int openIndex,
+                                         TokenType openType, TokenType closeType) {
+        int depth = 0;
+        for (int i = openIndex; i < tokens.size(); i++) {
+            Token token = tokens.get(i);
+            if (token.type == openType) {
+                depth++;
+            } else if (token.type == closeType) {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static int nextMeaningfulIndex(List<Token> tokens, int from) {
+        for (int i = Math.max(0, from); i < tokens.size(); i++) {
+            Token token = tokens.get(i);
+            if (token.type != TokenType.LINE_END && token.type != TokenType.COMMENT) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
+    private static int previousMeaningfulIndex(List<Token> tokens, int from) {
+        for (int i = Math.min(from, tokens.size()) - 1; i >= 0; i--) {
+            Token token = tokens.get(i);
+            if (token.type != TokenType.LINE_END && token.type != TokenType.COMMENT) {
+                return i;
+            }
+        }
+        return -1;
+    }
+
 
     /**
      * 解析 Return 语句中的 Lambda 表达式
@@ -259,8 +332,8 @@ public class ReturnSyntaxNode extends LineSyntaxNode {
         List<String> returnTypes = new ArrayList<>();
         returnTypes.add("Object");
 
-        // 解析 Lambda 体为语法节点
-        List<SyntaxNode> lambdaBodyNodes = NfSynta.buildMainStatement(new ArrayList<>(lambdaBodyTokens));
+        // 解析 Lambda 体为语法节点（Lambda 体是函数边界）
+        List<SyntaxNode> lambdaBodyNodes = NfSynta.buildLambdaBody(new ArrayList<>(lambdaBodyTokens));
 
         // 创建函数定义信息
         FunDefInfo funDefInfo = new FunDefInfo();

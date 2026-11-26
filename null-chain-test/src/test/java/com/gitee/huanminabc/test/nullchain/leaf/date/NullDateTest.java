@@ -2,6 +2,7 @@ package com.gitee.huanminabc.test.nullchain.leaf.date;
 
 import com.gitee.huanminabc.nullchain.Null;
 import com.gitee.huanminabc.nullchain.common.NullChainCheckException;
+import com.gitee.huanminabc.nullchain.common.NullChainException;
 import com.gitee.huanminabc.nullchain.core.NullChain;
 import com.gitee.huanminabc.nullchain.enums.DateFormatEnum;
 import com.gitee.huanminabc.nullchain.enums.DateOffsetEnum;
@@ -94,13 +95,22 @@ public class NullDateTest {
 
     @Test
     public void testDateBetween() {
-        Long seconds = Null.of("2025-12-27")
-                .dateBetween("2025-12-31", TimeEnum.SECONDS)
+        Long seconds = Null.of("2025-12-27 00:00:00")
+                .dateBetween("2025-12-31 00:00:00", TimeEnum.SECONDS)
                 .get();
         assertNotNull(seconds);
         assertTrue(seconds > 0);
         // 4 天的秒数应该是 4 * 24 * 60 * 60 = 345600
         assertEquals(345600L, seconds);
+    }
+
+    @Test
+    public void testDateBetweenDateOnlyStringUsesCalendar() {
+        // 2.0 契约：仅日期字符串按 LocalDate 处理，支持日历单位，时间单位按既有拒绝范围处理
+        assertEquals(Long.valueOf(4),
+                Null.of("2025-12-27").dateBetween("2025-12-31", TimeEnum.DAYS).get());
+        assertThrows(NullChainException.class, () ->
+                Null.of("2025-12-27").dateBetween("2025-12-31", TimeEnum.SECONDS).get());
     }
 
     @Test

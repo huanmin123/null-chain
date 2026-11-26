@@ -1,6 +1,7 @@
 package com.gitee.huanminabc.nullchain.language.syntaxNode.blocknode;
 
 import com.gitee.huanminabc.nullchain.language.NfCalculator;
+import com.gitee.huanminabc.nullchain.language.NfBreakException;
 import com.gitee.huanminabc.nullchain.language.NfException;
 import com.gitee.huanminabc.nullchain.language.NfReturnException;
 import com.gitee.huanminabc.nullchain.language.NfSyntaxException;
@@ -222,24 +223,7 @@ public class IFSyntaxNode extends BlockSyntaxNode {
             IFSyntaxNode nodeIf = (IFSyntaxNode) node;
             //判断是否是else,那么就没有条件直接执行
             if (nodeIf.ifType==IFType.ELSE){
-                //创建子作用域
-                NfContextScope childScope = context.createChildScope(context.getCurrentScopeId(), NfContextScopeType.IF);
-                //执行else if代码块内部的语句
-                List<SyntaxNode> elseChildList = nodeIf.getChildSyntaxNodeList();
-                if (elseChildList != null) {
-                    try {
-                        SyntaxNodeFactory.executeAll(elseChildList, context);
-                    } catch (NfReturnException e) {
-                        // return语句需要穿透if块，传播到函数调用处
-                        throw e;
-                    }
-                }
-                //检查并传播breakAll标志到父作用域
-                if (childScope.isBreakAll()) {
-                    propagateBreakAllToParentFors(context, childScope.getParentScopeId());
-                }
-                //删除子作用域
-                context.removeScope(childScope.getScopeId());
+                executeBranch(context, nodeIf);
                 break;
             }
             //条件
@@ -248,36 +232,42 @@ public class IFSyntaxNode extends BlockSyntaxNode {
                 continue;
             }
             StringBuilder ifBuilder = TokenUtil.mergeToken(ifValue);
+            Object arithmetic;
             try {
-                Object arithmetic = NfCalculator.arithmetic(ifBuilder.toString(), context);
-                //判断是否是true
-                if (arithmetic instanceof Boolean && (Boolean) arithmetic) {
-                    //创建子作用域
-                    NfContextScope childScope = context.createChildScope(context.getCurrentScopeId(), NfContextScopeType.IF);
-                    //执行if代码块内部的语句
-                    List<SyntaxNode> ifChildList = nodeIf.getChildSyntaxNodeList();
-                    if (ifChildList != null) {
-                        try {
-                            SyntaxNodeFactory.executeAll(ifChildList, context);
-                        } catch (NfReturnException e) {
-                            // return语句需要穿透if块，传播到函数调用处
-                            throw e;
-                        }
-                    }
-                    //检查并传播breakAll标志到父作用域
-                    if (childScope.isBreakAll()) {
-                        propagateBreakAllToParentFors(context, childScope.getParentScopeId());
-                    }
-                    //删除子作用域
-                    context.removeScope(childScope.getScopeId());
-                    break;
-                }
-            } catch (NfReturnException e) {
-                // return语句需要穿透if块，传播到函数调用处
+                arithmetic = NfCalculator.arithmetic(ifBuilder.toString(), context);
+            } catch (NfReturnException | NfBreakException e) {
+                // 控制流信号不能被包装成 if 条件错误
                 throw e;
             } catch (Exception e) {
                 throw new NfException(e,"Line:{}  if表达式计算错误:{} ", ifSyntaxNode.getLine(), ifBuilder.toString());
             }
+            //判断是否是true
+            if (SyntaxNodeUtil.requireBoolean(arithmetic, ifValue.get(0).getLine(), ifBuilder.toString())) {
+                executeBranch(context, nodeIf);
+                break;
+            }
+        }
+    }
+
+    /**
+     * 执行 if/else 分支，并在任何退出信号下完成作用域恢复和清理。
+     */
+    private void executeBranch(NfContext context, IFSyntaxNode nodeIf) {
+        String parentScopeId = context.getCurrentScopeId();
+        NfContextScope childScope = context.createChildScope(parentScopeId, NfContextScopeType.IF);
+        try {
+            List<SyntaxNode> childList = nodeIf.getChildSyntaxNodeList();
+            if (childList != null) {
+                SyntaxNodeFactory.executeAll(childList, context);
+            }
+            //检查并传播breakAll标志到父作用域
+            if (childScope.isBreakAll()) {
+                propagateBreakAllToParentFors(context, childScope.getParentScopeId());
+            }
+        } finally {
+            // return/break 信号穿透时也必须恢复父作用域并移除子作用域
+            context.setCurrentScopeId(parentScopeId);
+            context.removeScope(childScope.getScopeId());
         }
     }
 
@@ -344,7 +334,7 @@ public class IFSyntaxNode extends BlockSyntaxNode {
         // if块创建新作用域
         ParseScopeTracker tracker = NfSynta.getCurrentTracker();
         if (tracker != null) {
-            tracker.enterScope(ParseScopeTracker.ScopeType.BLOCK); // 进入if块作用域
+            tracker.enterScope(ParseScopeTracker.ScopeType.IF); // 进入if块作用域
         }
         try {
             List<SyntaxNode> syntaxNodes = NfSynta.buildMainStatement(ifTokens, tracker);
@@ -421,7 +411,7 @@ public class IFSyntaxNode extends BlockSyntaxNode {
             // else块创建新作用域
             ParseScopeTracker tracker = NfSynta.getCurrentTracker();
             if (tracker != null) {
-                tracker.enterScope(ParseScopeTracker.ScopeType.BLOCK); // 进入else块作用域
+                tracker.enterScope(ParseScopeTracker.ScopeType.IF); // 进入else块作用域
             }
             try {
                 List<SyntaxNode> syntaxNodes = NfSynta.buildMainStatement(tokens, tracker);

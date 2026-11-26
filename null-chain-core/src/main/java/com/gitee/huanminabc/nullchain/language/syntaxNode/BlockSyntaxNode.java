@@ -202,8 +202,8 @@ public abstract class BlockSyntaxNode extends SyntaxNodeAbs implements SyntaxNod
             //}  || } else (如果checkElse为true)
             if (currentToken.type == TokenType.RBRACE) {
                 if (checkElse) {
-                    // 只有当后面是LINE_END或ELSE时，才减少深度
-                    if (nextToken != null && (nextToken.type == TokenType.LINE_END || nextToken.type == TokenType.ELSE)) {
+                    // 只有当后面是 LINE_END、ELSE 或文件末尾时，才减少深度
+                    if (nextToken == null || nextToken.type == TokenType.LINE_END || nextToken.type == TokenType.ELSE) {
                         depth--;
                     }
                 } else {
@@ -219,8 +219,8 @@ public abstract class BlockSyntaxNode extends SyntaxNodeAbs implements SyntaxNod
                             // continue to next iteration to find the final end
                             continue;
                         }
-                        // 否则需要确保后面是LINE_END（if语句的结束必须是 } + 换行）
-                        if (nextToken != null && nextToken.type == TokenType.LINE_END) {
+                        // 否则需要确保后面是 LINE_END 或文件末尾（if 语句可以没有末尾换行）
+                        if (nextToken == null || nextToken.type == TokenType.LINE_END) {
                             endIndex = j + 1;
                             break;
                         }

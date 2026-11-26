@@ -2,6 +2,7 @@ package com.gitee.huanminabc.test.nullchain.nf;
 
 import com.gitee.huanminabc.nullchain.language.NfMain;
 import com.gitee.huanminabc.nullchain.language.NfRun;
+import com.gitee.huanminabc.nullchain.language.NfScriptRegistry;
 import com.gitee.huanminabc.nullchain.language.NfSynta;
 import com.gitee.huanminabc.nullchain.language.NfToken;
 import com.gitee.huanminabc.nullchain.language.internal.FunRefInfo;
@@ -18,6 +19,7 @@ import org.junit.jupiter.api.Test;
 import java.util.Arrays;
 import java.util.List;
 import java.util.function.Function;
+import java.util.function.Supplier;
 import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
@@ -54,22 +56,19 @@ public class JavaLambdaInteropTest {
 
         log.info("FunRefInfo 对象: {}", result);
         log.info("FunRefInfo 类型: {}", result != null ? result.getClass() : "null");
+        assertTrue(result instanceof FunRefInfo, "export 结果应为 FunRefInfo，实际: " + result);
 
-        if (result instanceof FunRefInfo) {
-            FunRefInfo funRef = (FunRefInfo) result;
+        FunRefInfo funRef = (FunRefInfo) result;
 
-            // 将 FunRefInfo 转换为 Function<Integer, Integer>
-            Function<Integer, Integer> function = LambdaProxyFactory.createProxy(
-                funRef, Function.class, context, 0
-            );
-            Integer applyResult = function.apply(5);
-            assertEquals(25, applyResult);
+        // 将 FunRefInfo 转换为 Function<Integer, Integer>
+        Function<Integer, Integer> function = LambdaProxyFactory.createProxy(
+            funRef, Function.class, context, 0
+        );
+        Integer applyResult = function.apply(5);
+        assertEquals(25, applyResult);
 
-            log.info("Function.apply(5) = {}", applyResult);
-            log.info("✓ 测试1通过: NF Lambda 成功转换为 Java Function");
-        } else {
-            log.warn("结果不是 FunRefInfo 类型，跳过转换测试");
-        }
+        log.info("Function.apply(5) = {}", applyResult);
+        log.info("✓ 测试1通过: NF Lambda 成功转换为 Java Function");
     }
 
     /**
@@ -92,6 +91,7 @@ public class JavaLambdaInteropTest {
         List<SyntaxNode> syntaxNodes = NfSynta.buildMainStatement(NfToken.tokens(script));
         Object result = NfRun.run(syntaxNodes, log, null);
         log.info("Result: {}", result);
+        assertTrue(result instanceof FunRefInfo, "export 结果应为 FunRefInfo，实际: " + result);
         log.info("✓ 测试2: Lambda 创建成功，Stream 集成待实现");
     }
 
@@ -115,23 +115,20 @@ public class JavaLambdaInteropTest {
         Object result = NfMain.run(script, log, null);
 
         log.info("FunRefInfo 对象: {}", result);
+        assertTrue(result instanceof FunRefInfo, "export 结果应为 FunRefInfo，实际: " + result);
 
-        if (result instanceof FunRefInfo) {
-            FunRefInfo funRef = (FunRefInfo) result;
+        FunRefInfo funRef = (FunRefInfo) result;
 
-            // 将 FunRefInfo 转换为 Predicate<Integer>
-            Predicate<Integer> predicate = LambdaProxyFactory.createProxy(
-                funRef, Predicate.class, context, 0
-            );
-            assertTrue(predicate.test(4));
-            assertTrue(!predicate.test(5));
+        // 将 FunRefInfo 转换为 Predicate<Integer>
+        Predicate<Integer> predicate = LambdaProxyFactory.createProxy(
+            funRef, Predicate.class, context, 0
+        );
+        assertTrue(predicate.test(4));
+        assertTrue(!predicate.test(5));
 
-            log.info("Predicate.test(4) = {}", predicate.test(4));
-            log.info("Predicate.test(5) = {}", predicate.test(5));
-            log.info("✓ 测试3通过: NF Lambda 成功转换为 Java Predicate");
-        } else {
-            log.warn("结果不是 FunRefInfo 类型，跳过转换测试");
-        }
+        log.info("Predicate.test(4) = {}", predicate.test(4));
+        log.info("Predicate.test(5) = {}", predicate.test(5));
+        log.info("✓ 测试3通过: NF Lambda 成功转换为 Java Predicate");
     }
 
     /**
@@ -219,6 +216,124 @@ public class JavaLambdaInteropTest {
                 context.endExecution();
                 context.clear();
             }
+        }
+    }
+
+    @Test
+    @DisplayName("✓ 命名函数引用在 context.clear() 后仍可调用快照中的其他函数")
+    public void test7_NamedFunRefAfterContextClear() {
+        String script =
+            "fun helper()Integer {\n" +
+            "    return 5\n" +
+            "}\n" +
+            "fun current()Integer {\n" +
+            "    return helper()\n" +
+            "}\n" +
+            "export current";
+
+        NfContext context = new NfContext();
+        List<SyntaxNode> syntaxNodes = NfSynta.buildMainStatement(NfToken.tokens(script));
+        NfContextScope mainScope = NfRun.prepareContext(context, log, null);
+        boolean cleared = false;
+
+        try {
+            SyntaxNodeFactory.executeAll(syntaxNodes, context);
+
+            Object result = mainScope.getVariable(ExportSyntaxNode.EXPORT).getValue();
+            assertTrue(result instanceof FunRefInfo);
+
+            Supplier<Integer> supplier = LambdaProxyFactory.createProxy(
+                (FunRefInfo) result, Supplier.class, context, 0
+            );
+
+            context.endExecution();
+            context.clear();
+            cleared = true;
+
+            assertEquals(Integer.valueOf(5), supplier.get());
+        } finally {
+            if (!cleared) {
+                context.endExecution();
+                context.clear();
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("✓ 命名函数引用在 context.clear() 后仍可读取脚本全局变量")
+    public void test8_NamedFunRefReadsGlobalAfterContextClear() {
+        String script =
+            "String base = \"G\"\n" +
+            "fun read()String {\n" +
+            "    return base\n" +
+            "}\n" +
+            "export read";
+
+        NfContext context = new NfContext();
+        List<SyntaxNode> syntaxNodes = NfSynta.buildMainStatement(NfToken.tokens(script));
+        NfContextScope mainScope = NfRun.prepareContext(context, log, null);
+        boolean cleared = false;
+
+        try {
+            SyntaxNodeFactory.executeAll(syntaxNodes, context);
+
+            Object result = mainScope.getVariable(ExportSyntaxNode.EXPORT).getValue();
+            assertTrue(result instanceof FunRefInfo);
+
+            Supplier<String> supplier = LambdaProxyFactory.createProxy(
+                (FunRefInfo) result, Supplier.class, context, 0
+            );
+
+            context.endExecution();
+            context.clear();
+            cleared = true;
+
+            assertEquals("G", supplier.get());
+        } finally {
+            if (!cleared) {
+                context.endExecution();
+                context.clear();
+            }
+        }
+    }
+
+    @Test
+    @DisplayName("✓ detached 代理在 context.clear() 后仍可调用导入脚本函数")
+    public void test9_DetachedProxyUsesImportedScriptAfterClear() {
+        String script =
+            "import nf nfcb as cb\n" +
+            "Fun< : String> read = () -> {\n" +
+            "    return cb.read()\n" +
+            "}\n" +
+            "export read";
+
+        NfScriptRegistry.registerScript("nfcb", "String prefix = \"U\"\nfun read() String {\n    return prefix\n}");
+        NfContext context = new NfContext();
+        List<SyntaxNode> syntaxNodes = NfSynta.buildMainStatement(NfToken.tokens(script));
+        NfContextScope mainScope = NfRun.prepareContext(context, log, null);
+        boolean cleared = false;
+
+        try {
+            SyntaxNodeFactory.executeAll(syntaxNodes, context);
+
+            Object result = mainScope.getVariable(ExportSyntaxNode.EXPORT).getValue();
+            assertTrue(result instanceof FunRefInfo);
+
+            Supplier<String> supplier = LambdaProxyFactory.createProxy(
+                (FunRefInfo) result, Supplier.class, context, 0
+            );
+
+            context.endExecution();
+            context.clear();
+            cleared = true;
+
+            assertEquals("U", supplier.get());
+        } finally {
+            if (!cleared) {
+                context.endExecution();
+                context.clear();
+            }
+            NfScriptRegistry.clear();
         }
     }
 }

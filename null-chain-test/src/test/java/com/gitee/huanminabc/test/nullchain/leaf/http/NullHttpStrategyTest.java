@@ -4,6 +4,7 @@ import com.alibaba.fastjson2.annotation.JSONField;
 import com.gitee.huanminabc.nullchain.Null;
 import com.gitee.huanminabc.nullchain.enums.OkHttpPostEnum;
 import com.gitee.huanminabc.nullchain.leaf.http.bo.FileBinary;
+import com.gitee.huanminabc.test.nullchain.leaf.http.support.LocalHttpBinServer;
 import lombok.Data;
 import org.junit.jupiter.api.Test;
 
@@ -35,7 +36,7 @@ import static org.junit.jupiter.api.Assertions.*;
  */
 public class NullHttpStrategyTest {
 
-    private static final String HTTPBIN_BASE_URL = "https://httpbin.org";
+    private static final String HTTPBIN_BASE_URL = LocalHttpBinServer.baseUrl();
 
     /**
      * 测试请求对象：包含普通字段和 Map 字段（Map 字段在 JSON 中会正常序列化）

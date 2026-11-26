@@ -313,6 +313,6 @@ public class JavaLambdaInteropDemoTest {
     }
 
     private List<SyntaxNode> parseLambdaBody(String body) {
-        return NfSynta.buildMainStatement(NfToken.tokens(body + "\n"));
+        return NfSynta.buildLambdaBody(NfToken.tokens(body + "\n"));
     }
 }

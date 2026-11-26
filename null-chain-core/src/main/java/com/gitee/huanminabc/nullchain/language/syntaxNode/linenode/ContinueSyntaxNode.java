@@ -43,6 +43,7 @@ public class ContinueSyntaxNode extends LineSyntaxNode {
         SyntaxNodeUtil.clearLeadingTokens(tokens, removeCount);
         ContinueSyntaxNode continueSyntaxNode = new ContinueSyntaxNode(SyntaxNodeType.CONTINUE_EXP);
         continueSyntaxNode.setValue(newToken);
+        continueSyntaxNode.setLine(token.getLine());
         syntaxNodeList.add(continueSyntaxNode);
         return true;
     }

@@ -168,18 +168,235 @@ public class NfToken {
             // 处理模板字符串（``` 开头，必须在普通字符串之前检测）
             if (currentChar == '`' && i + 2 < length &&
                 input.charAt(i + 1) == '`' && input.charAt(i + 2) == '`') {
+                int tokenStart = i;
                 i = StringToken.templateString(input, i, tokens, line);
+                // 模板字符串可以跨行，后续 token 的行号必须跟随实际源码
+                line += countNewlines(input, tokenStart, i);
                 continue;
             }
             // 处理字符串（支持双引号和单引号）
             if (currentChar == '"' || currentChar == '\'') {
+                int tokenStart = i;
                 i = StringToken.string(input, i, tokens, line);
+                line += countNewlines(input, tokenStart, i);
                 continue;
             }
             // 处理运算符
             i = OperatorToken.operator(input, length, currentChar, i, tokens, line);
         }
+        assignSourcePositions(input, tokens);
         return tokens;
+    }
+
+    private static int countNewlines(String input, int from, int to) {
+        int count = 0;
+        for (int i = from; i < to && i < input.length(); i++) {
+            if (input.charAt(i) == '\n') {
+                count++;
+            }
+        }
+        return count;
+    }
+
+    /**
+     * 词法分析后置填充 1 基列号和结束位置。
+     *
+     * <p>Token 的构造点分散在多个词法辅助类中，这里按源码顺序统一回填，
+     * 避免为了列号修改所有构造点。字符串、模板字符串和注释按原始源码边界扫描，
+     * 因此转义字符不会影响列号。人工构造的 Token 没有 token 序列位置时保持 null。</p>
+     */
+    private static void assignSourcePositions(String input, List<Token> tokens) {
+        if (input == null || tokens.isEmpty()) {
+            return;
+        }
+        int[] lineStarts = buildLineStarts(input);
+        int cursor = 0;
+        for (Token token : tokens) {
+            if (token == null || token.type == null || token.line == null) {
+                continue;
+            }
+            if (token.type == TokenType.LINE_END) {
+                // 分号也会生成 LINE_END；从 cursor 向后探测实际分号，
+                // 避免把分号当成行尾而让同一行后续 token 的列号停在分号前。
+                int probe = cursor;
+                while (probe < input.length()
+                    && input.charAt(probe) != '\n'
+                    && Character.isWhitespace(input.charAt(probe))) {
+                    probe++;
+                }
+                if (probe < input.length() && input.charAt(probe) == ';') {
+                    int lineStart = safeLineStart(lineStarts, token.line);
+                    token.column = probe - lineStart + 1;
+                    token.endLine = token.line;
+                    token.endColumn = token.column;
+                    cursor = probe + 1;
+                } else {
+                    token.column = 1;
+                    token.endLine = token.line;
+                    token.endColumn = 1;
+                    cursor = probe < input.length() && input.charAt(probe) == '\n'
+                        ? probe + 1 : Math.max(cursor, probe);
+                }
+                continue;
+            }
+
+            int lineStart = safeLineStart(lineStarts, token.line);
+            int start = Math.max(cursor, lineStart);
+            while (start < input.length() && Character.isWhitespace(input.charAt(start))) {
+                start++;
+            }
+            if (start >= input.length()) {
+                start = Math.max(cursor, lineStart);
+            }
+
+            int end = findTokenEnd(input, start, token);
+            if (end < start) {
+                end = start;
+            }
+            int startColumn = start - lineStart + 1;
+            token.column = startColumn;
+            int endLine = token.line;
+            int endLineStart = lineStart;
+            for (int i = start; i < end; i++) {
+                if (input.charAt(i) == '\n') {
+                    endLine++;
+                    endLineStart = i + 1;
+                }
+            }
+            token.endLine = endLine;
+            token.endColumn = Math.max(1, end - endLineStart);
+            cursor = Math.max(cursor, end);
+        }
+    }
+
+    private static int[] buildLineStarts(String input) {
+        int lineCount = 1;
+        for (int i = 0; i < input.length(); i++) {
+            if (input.charAt(i) == '\n') {
+                lineCount++;
+            }
+        }
+        int[] lineStarts = new int[lineCount + 1];
+        lineStarts[1] = 0;
+        int line = 1;
+        for (int i = 0; i < input.length(); i++) {
+            if (input.charAt(i) == '\n') {
+                line++;
+                lineStarts[line] = i + 1;
+            }
+        }
+        return lineStarts;
+    }
+
+    private static int safeLineStart(int[] lineStarts, int line) {
+        if (line <= 0) {
+            return 0;
+        }
+        if (line >= lineStarts.length) {
+            return lineStarts[lineStarts.length - 1];
+        }
+        return lineStarts[line];
+    }
+
+    private static int findTokenEnd(String input, int start, Token token) {
+        if (start >= input.length()) {
+            return start;
+        }
+        if (token.type == TokenType.COMMENT) {
+            int end = start;
+            if (end + 1 < input.length() && input.charAt(end) == '/' && input.charAt(end + 1) == '/') {
+                end += 2;
+            }
+            while (end < input.length() && input.charAt(end) != '\n') {
+                end++;
+            }
+            return end;
+        }
+        if (token.type == TokenType.STRING) {
+            char quote = input.charAt(start);
+            if (quote == '"' || quote == '\'') {
+                int end = start + 1;
+                while (end < input.length()) {
+                    char current = input.charAt(end);
+                    if (current == '\\' && end + 1 < input.length()) {
+                        end += 2;
+                        continue;
+                    }
+                    end++;
+                    if (current == quote) {
+                        break;
+                    }
+                }
+                return end;
+            }
+        }
+        if (token.type == TokenType.TEMPLATE_STRING) {
+            int end = start;
+            if (end + 2 < input.length() && input.startsWith("```", end)) {
+                end += 3;
+                int close = input.indexOf("```", end);
+                return close < 0 ? input.length() : close + 3;
+            }
+        }
+        String value = token.value;
+        if (value != null && !value.isEmpty() && input.startsWith(value, start)) {
+            return start + value.length();
+        }
+        if (token.type == TokenType.IDENTIFIER || isKeywordToken(token.type)) {
+            int end = start;
+            while (end < input.length() && Character.isJavaIdentifierPart(input.charAt(end))) {
+                end++;
+            }
+            return end;
+        }
+        if (token.type == TokenType.INTEGER || token.type == TokenType.FLOAT) {
+            int end = start;
+            while (end < input.length()
+                && (Character.isDigit(input.charAt(end)) || input.charAt(end) == '.')) {
+                end++;
+            }
+            return end;
+        }
+        return start + 1;
+    }
+
+    private static boolean isKeywordToken(TokenType type) {
+        switch (type) {
+            case IMPORT:
+            case TYPE:
+            case TASK:
+            case AS:
+            case VAR:
+            case RUN:
+            case IF:
+            case ELSE:
+            case SWITCH:
+            case CASE:
+            case DEFAULT:
+            case WHILE:
+            case DO:
+            case FOR:
+            case IN:
+            case RANGE:
+            case EXPORT:
+            case TRUE:
+            case FALSE:
+            case AND:
+            case OR:
+            case BREAK:
+            case BREAK_ALL:
+            case CONTINUE:
+            case ECHO:
+            case NEW:
+            case INSTANCEOF:
+            case FUN:
+            case FUN_TYPE:
+            case RETURN:
+            case GLOBAL:
+                return true;
+            default:
+                return false;
+        }
     }
 
 

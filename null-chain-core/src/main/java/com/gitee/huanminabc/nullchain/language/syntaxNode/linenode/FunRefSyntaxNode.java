@@ -273,7 +273,7 @@ public class FunRefSyntaxNode extends LineSyntaxNode {
         }
 
         // 创建函数引用信息
-        FunRefInfo funRef = FunRefInfo.createFunRef(funcName, funDefInfo, funTypeInfo);
+        FunRefInfo funRef = FunRefInfo.createFunRef(funcName, funDefInfo, funTypeInfo, context);
 
         // 获取变量名
         String varName = ((FunRefSyntaxNode) syntaxNode).getVarName();

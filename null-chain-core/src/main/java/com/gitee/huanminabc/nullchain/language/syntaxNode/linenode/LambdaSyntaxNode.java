@@ -277,7 +277,7 @@ public class LambdaSyntaxNode extends LineSyntaxNode {
 
         // 6. 解析 Lambda 体为语法节点
         List<Token> lambdaBodyTokens = lambdaNode.getLambdaBodyTokens();
-        List<SyntaxNode> lambdaBodyNodes = NfSynta.buildMainStatement(new ArrayList<>(lambdaBodyTokens));
+        List<SyntaxNode> lambdaBodyNodes = NfSynta.buildLambdaBody(new ArrayList<>(lambdaBodyTokens));
 
         // 7. 创建函数定义信息
         FunDefInfo funDefInfo = new FunDefInfo();

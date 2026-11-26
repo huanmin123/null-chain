@@ -397,7 +397,7 @@ public class WebSocketBasicTest extends WebSocketBaseTest {
         CountDownLatch openLatch = new CountDownLatch(1);
         
         // 测试 http:// 转换为 ws://
-        WebSocketController controller1 = Null.ofHttp("http://localhost:3001/ws")
+        WebSocketController controller1 = Null.ofHttp(HTTP_BASE_URL + "/ws")
                 .retryCount(0)
                 .toWebSocket(new WebSocketEventListener() {
                     @Override
@@ -433,7 +433,7 @@ public class WebSocketBasicTest extends WebSocketBaseTest {
         
         // 测试 ws:// 直接使用
         CountDownLatch openLatch2 = new CountDownLatch(1);
-        WebSocketController controller2 = Null.ofHttp("ws://localhost:3001/ws")
+        WebSocketController controller2 = Null.ofHttp(BASE_URL + "/ws")
                 .retryCount(0)
                 .toWebSocket(new WebSocketEventListener() {
                     @Override

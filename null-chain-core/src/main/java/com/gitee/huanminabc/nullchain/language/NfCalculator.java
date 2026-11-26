@@ -5,6 +5,7 @@ import com.gitee.huanminabc.nullchain.language.internal.FunRefInfo;
 import com.gitee.huanminabc.nullchain.language.internal.NfContext;
 import com.gitee.huanminabc.nullchain.language.internal.NfContextScope;
 import com.gitee.huanminabc.nullchain.language.internal.NfVariableInfo;
+import com.gitee.huanminabc.nullchain.language.syntaxNode.linenode.EchoSyntaxNode;
 import com.gitee.huanminabc.nullchain.language.syntaxNode.linenode.FunCallSyntaxNode;
 import com.gitee.huanminabc.nullchain.language.token.Token;
 import com.gitee.huanminabc.nullchain.language.token.TokenType;
@@ -41,8 +42,29 @@ import java.util.concurrent.TimeUnit;
  */
 @Slf4j
 public class NfCalculator {
+    /**
+     * 普通引号字面量的惰性插值器变量名。表达式到达该字面量所在位置时才执行
+     * 占位符求值，保证同级调用仍按源码从左到右执行。
+     */
+    public static final String LITERAL_INTERPOLATOR_NAME = "__nf_literal__";
+
     //第一次加载的时候需要100~200ms 之后就没有影响了
     private final static JexlEngine jexl = new JexlBuilder().create();
+
+    /**
+     * 当前表达式上下文中的普通字符串字面量插值器。
+     */
+    public static final class LiteralInterpolator {
+        private final NfContext context;
+
+        public LiteralInterpolator(NfContext context) {
+            this.context = context;
+        }
+
+        public String interpolate(String literal) {
+            return EchoSyntaxNode.replaceLiteralTemplate(literal, context);
+        }
+    }
     
     /**
      * 全局表达式缓存：缓存编译后的JEXL表达式
@@ -72,6 +94,11 @@ public class NfCalculator {
         .maximumSize(5000)
         .expireAfterAccess(1, TimeUnit.HOURS)
         .build();
+    /** 按“目标类名#方法名”缓存是否存在可变参数重载，避免每次表达式求值都反射扫描。 */
+    private static final Cache<String, Boolean> varargsMethodCache = Caffeine.newBuilder()
+        .maximumSize(2048)
+        .expireAfterAccess(1, TimeUnit.HOURS)
+        .build();
 
     private static final Map<String, Class<?>> globalClassCache = new ConcurrentHashMap<>();
     /**
@@ -89,11 +116,10 @@ public class NfCalculator {
             }
         };
     private static final java.util.regex.Pattern INSTANCEOF_PATTERN =
-        java.util.regex.Pattern.compile("(\\w+)\\s+instanceof\\s+(\\S+)");
-    private static final java.util.regex.Pattern IMPORTED_SCRIPT_ACCESS_PATTERN =
-        java.util.regex.Pattern.compile("\\b([a-zA-Z_$][a-zA-Z0-9_$]*)\\.([a-zA-Z_$][a-zA-Z0-9_$]*)(?!\\s*\\()");
-    private static final java.util.regex.Pattern GLOBAL_ACCESS_PATTERN =
-        java.util.regex.Pattern.compile("\\bglobal\\.([a-zA-Z_$][a-zA-Z0-9_$]*)");
+        java.util.regex.Pattern.compile(
+            "([A-Za-z_$][\\w$]*(?:\\s*(?:\\.[A-Za-z_$][\\w$]*|\\([^()]*\\)))*)"
+                + "(?:(?:\\s+)|(?<=\\)))instanceof\\s*"
+                + "([A-Za-z_$][\\w$]*(?:\\.[A-Za-z_$][\\w$]*)*(?:\\[\\])?)");
 
     /**
      * instanceof 处理结果，包含转换后的表达式和需要的类型类
@@ -147,8 +173,9 @@ public class NfCalculator {
      * 预处理表达式，将 instanceof 转换为 JEXL 支持的语法
      * instanceof 有两层含义：1.判断类型相等 2.判断是否是子类
      * 利用 importMap 中已导入的类型信息，自动解析类型名
-     * 例如：value instanceof Integer -> __Integer_Class.isAssignableFrom(value.class)
-     * 例如：value instanceof MyClass (已导入) -> __MyClass_Class.isAssignableFrom(value.class)
+     * 例如：value instanceof Integer -> __Integer_Class.isInstance((value))
+     * 例如：value instanceof MyClass (已导入) -> __MyClass_Class.isInstance((value))
+     * 左操作数允许属性链、方法调用和函数调用结果，且只求值一次。
      *
      * @param expression 原始表达式
      * @param importMap   导入的类型映射表
@@ -159,13 +186,26 @@ public class NfCalculator {
             return new InstanceofProcessResult(expression, new java.util.HashSet<>());
         }
 
+        Set<String> requiredTypes = new java.util.HashSet<>();
+        // 先处理括号包裹的任意左操作数；词法合并可能去掉括号与 instanceof 之间的空格
+        expression = rewriteParenthesizedInstanceof(expression, importMap, requiredTypes);
+        // 再处理带调用链的左操作数；正则无法匹配平衡括号，这里按括号配对扫描
+        expression = rewriteCallChainInstanceof(expression, importMap, requiredTypes);
+
         // 匹配 instanceof 表达式：(\w+)\s+instanceof\s+(\S+)
         java.util.regex.Matcher matcher = INSTANCEOF_PATTERN.matcher(expression);
         StringBuffer sb = new StringBuffer();
-        Set<String> requiredTypes = new java.util.HashSet<>();
+        boolean[] quoted = markQuotedCharacters(expression);
 
         while (matcher.find()) {
-            String varName = matcher.group(1);
+            // 引号内的 instanceof 是普通文本；链中段的标识符（如 (m).a）也不能
+            // 被当成完整左操作数，否则会静默丢弃前缀。
+            if (quoted[matcher.start()] || !isRegexOperandStart(expression, matcher.start())) {
+                matcher.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(matcher.group(0)));
+                continue;
+            }
+
+            String operand = matcher.group(1);
             String typeName = matcher.group(2);
 
             // 解析类型全限定名
@@ -175,13 +215,365 @@ public class NfCalculator {
             String typeVarName = "__" + typeName.replace(".", "_") + "_Class";
             requiredTypes.add(typeVarName + "=" + fullClassName);
 
-            // 转换为 JEXL 表达式
-            String replacement = String.format("%s.isAssignableFrom(%s.class)", typeVarName, varName);
+            // 转换为 JEXL 表达式；isInstance(null) 返回 false，且操作数只求值一次
+            String replacement = String.format("%s.isInstance((%s))", typeVarName, operand);
             matcher.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(replacement));
         }
         matcher.appendTail(sb);
 
         return new InstanceofProcessResult(sb.toString(), requiredTypes);
+    }
+
+    /**
+     * 把括号包裹的任意左操作数转换为 JEXL 的 isInstance 调用。
+     * 支持算术表达式、嵌套调用、多层括号和 lambda 表达式等，括号内文本按原表达式保留；
+     * 方法参数列表的左括号不视为操作数起始括号。
+     */
+    private static String rewriteParenthesizedInstanceof(String expression,
+                                                         Map<String, String> importMap,
+                                                         Set<String> requiredTypes) {
+        if (expression == null || expression.indexOf('(') < 0
+            || expression.indexOf("instanceof") < 0) {
+            return expression;
+        }
+
+        StringBuilder result = new StringBuilder(expression.length() + 32);
+        int index = 0;
+        char quote = 0;
+        while (index < expression.length()) {
+            char current = expression.charAt(index);
+            if (quote != 0) {
+                result.append(current);
+                if (current == quote && !isEscaped(expression, index)) {
+                    quote = 0;
+                }
+                index++;
+                continue;
+            }
+            if (current == '\'' || current == '"') {
+                quote = current;
+                result.append(current);
+                index++;
+                continue;
+            }
+            if (current != '(' || !isOperandStart(expression, index)) {
+                result.append(current);
+                index++;
+                continue;
+            }
+
+            int close = findMatchingParenthesis(expression, index);
+            if (close < 0) {
+                result.append(current);
+                index++;
+                continue;
+            }
+            // 括号表达式可能继续接属性/方法链：(m).a instanceof T、(id(m)).a instanceof T
+            int operandEnd = scanPostfixChainEnd(expression, close + 1);
+            int keywordStart = skipWhitespaceForward(expression, operandEnd);
+            if (!isInstanceofKeyword(expression, keywordStart)) {
+                result.append(current);
+                index++;
+                continue;
+            }
+            int typeStart = skipWhitespaceForward(expression, keywordStart + "instanceof".length());
+            int typeEnd = parseTypeNameEnd(expression, typeStart);
+            if (typeEnd <= typeStart) {
+                result.append(current);
+                index++;
+                continue;
+            }
+
+            String operand = expression.substring(index, operandEnd);
+            // 先处理操作数内部的括号 instanceof，支持嵌套类型判断
+            operand = rewriteParenthesizedInstanceof(operand, importMap, requiredTypes);
+            String typeName = expression.substring(typeStart, typeEnd);
+            String fullClassName = resolveTypeName(typeName, importMap);
+            String typeVarName = "__" + typeName.replace(".", "_") + "_Class";
+            requiredTypes.add(typeVarName + "=" + fullClassName);
+
+            result.append(typeVarName).append(".isInstance((").append(operand).append("))");
+            index = typeEnd;
+        }
+        return result.toString();
+    }
+
+    /**
+     * 把带调用链的左操作数转换为 JEXL 的 isInstance 调用。
+     * 正则无法处理嵌套括号，这里按标识符、属性访问和配对括号向后扫描；
+     * 只有链中出现调用括号且紧跟 instanceof 时才改写，其余表达式留给正则处理。
+     */
+    private static String rewriteCallChainInstanceof(String expression,
+                                                     Map<String, String> importMap,
+                                                     Set<String> requiredTypes) {
+        if (expression == null || expression.indexOf("instanceof") < 0) {
+            return expression;
+        }
+
+        StringBuilder result = new StringBuilder(expression.length() + 32);
+        int index = 0;
+        char quote = 0;
+        while (index < expression.length()) {
+            char current = expression.charAt(index);
+            if (quote != 0) {
+                result.append(current);
+                if (current == quote && !isEscaped(expression, index)) {
+                    quote = 0;
+                }
+                index++;
+                continue;
+            }
+            if (current == '\'' || current == '"') {
+                quote = current;
+                result.append(current);
+                index++;
+                continue;
+            }
+            if (!isRootIdentifierStart(expression, index)) {
+                result.append(current);
+                index++;
+                continue;
+            }
+
+            int chainEnd = scanCallChainEnd(expression, index);
+            if (chainEnd < 0) {
+                result.append(current);
+                index++;
+                continue;
+            }
+            int keywordStart = skipWhitespaceForward(expression, chainEnd);
+            if (!isInstanceofKeyword(expression, keywordStart)) {
+                result.append(current);
+                index++;
+                continue;
+            }
+            int typeStart = skipWhitespaceForward(expression, keywordStart + "instanceof".length());
+            int typeEnd = parseTypeNameEnd(expression, typeStart);
+            if (typeEnd <= typeStart) {
+                result.append(current);
+                index++;
+                continue;
+            }
+
+            String operand = expression.substring(index, chainEnd);
+            // 操作数内部可能还有括号 instanceof 或调用链 instanceof
+            operand = rewriteParenthesizedInstanceof(operand, importMap, requiredTypes);
+            operand = rewriteCallChainInstanceof(operand, importMap, requiredTypes);
+            String typeName = expression.substring(typeStart, typeEnd);
+            String fullClassName = resolveTypeName(typeName, importMap);
+            String typeVarName = "__" + typeName.replace(".", "_") + "_Class";
+            requiredTypes.add(typeVarName + "=" + fullClassName);
+
+            result.append(typeVarName).append(".isInstance((").append(operand).append("))");
+            index = typeEnd;
+        }
+        return result.toString();
+    }
+
+    /**
+     * 标识符是否位于属性链根部，避免从链中段或较长标识符内部开始解析。
+     */
+    private static boolean isRootIdentifierStart(String expression, int index) {
+        if (!Character.isJavaIdentifierStart(expression.charAt(index))) {
+            return false;
+        }
+        if (index == 0) {
+            return true;
+        }
+        char previous = expression.charAt(index - 1);
+        return previous != '.' && !Character.isJavaIdentifierPart(previous);
+    }
+
+    /**
+     * 正则兜底只接受完整左操作数的根部，避免把 {@code (m).a}、{@code f().a}
+     * 的后缀匹配成独立的 {@code a instanceof T}。
+     */
+    private static boolean isRegexOperandStart(String expression, int index) {
+        if (!isRootIdentifierStart(expression, index)) {
+            return false;
+        }
+        int cursor = index - 1;
+        while (cursor >= 0 && Character.isWhitespace(expression.charAt(cursor))) {
+            cursor--;
+        }
+        if (cursor < 0) {
+            return true;
+        }
+        char previous = expression.charAt(cursor);
+        return previous != ')' && previous != ']' && previous != '}';
+    }
+
+    /**
+     * 扫描从 index 开始的调用链，返回链尾位置；链中至少包含一次调用括号，
+     * 否则返回 -1，交由普通 instanceof 正则处理。
+     */
+    private static int scanCallChainEnd(String expression, int index) {
+        int cursor = scanIdentifierEnd(expression, index);
+        boolean hasCall = false;
+        while (true) {
+            int next = skipWhitespaceForward(expression, cursor);
+            if (next < expression.length() && expression.charAt(next) == '.') {
+                int identifierStart = skipWhitespaceForward(expression, next + 1);
+                if (identifierStart >= expression.length()
+                    || !Character.isJavaIdentifierStart(expression.charAt(identifierStart))) {
+                    break;
+                }
+                cursor = scanIdentifierEnd(expression, identifierStart);
+                continue;
+            }
+            if (next < expression.length() && expression.charAt(next) == '(') {
+                int close = findMatchingParenthesis(expression, next);
+                if (close < 0) {
+                    break;
+                }
+                hasCall = true;
+                cursor = close + 1;
+                continue;
+            }
+            break;
+        }
+        return hasCall ? cursor : -1;
+    }
+
+    /**
+     * 从括号表达式结束位置扫描后续属性/方法链，例如 {@code (m).a}、
+     * {@code (id(m)).a().b}。没有后缀时返回原起点。
+     */
+    private static int scanPostfixChainEnd(String expression, int start) {
+        int cursor = start;
+        while (true) {
+            int next = skipWhitespaceForward(expression, cursor);
+            if (next < expression.length() && expression.charAt(next) == '.') {
+                int identifierStart = skipWhitespaceForward(expression, next + 1);
+                if (identifierStart >= expression.length()
+                    || !Character.isJavaIdentifierStart(expression.charAt(identifierStart))) {
+                    break;
+                }
+                cursor = scanIdentifierEnd(expression, identifierStart);
+                continue;
+            }
+            if (next < expression.length() && expression.charAt(next) == '(') {
+                int close = findMatchingParenthesis(expression, next);
+                if (close < 0) {
+                    break;
+                }
+                cursor = close + 1;
+                continue;
+            }
+            break;
+        }
+        return cursor;
+    }
+
+    private static int scanIdentifierEnd(String expression, int start) {
+        int cursor = start + 1;
+        while (cursor < expression.length()
+            && Character.isJavaIdentifierPart(expression.charAt(cursor))) {
+            cursor++;
+        }
+        return cursor;
+    }
+
+    /**
+     * 判断左括号是否位于操作数起始位置，排除方法名后的参数列表。
+     */
+    private static boolean isOperandStart(String expression, int openIndex) {
+        int cursor = openIndex - 1;
+        while (cursor >= 0 && Character.isWhitespace(expression.charAt(cursor))) {
+            cursor--;
+        }
+        if (cursor < 0) {
+            return true;
+        }
+        char previous = expression.charAt(cursor);
+        return !Character.isJavaIdentifierPart(previous) && previous != ')' && previous != ']';
+    }
+
+    /**
+     * 查找与 openIndex 匹配的右括号，忽略引号内的括号。
+     */
+    private static int findMatchingParenthesis(String expression, int openIndex) {
+        int depth = 0;
+        char quote = 0;
+        for (int i = openIndex; i < expression.length(); i++) {
+            char current = expression.charAt(i);
+            if (quote != 0) {
+                if (current == quote && !isEscaped(expression, i)) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (current == '\'' || current == '"') {
+                quote = current;
+                continue;
+            }
+            if (current == '(') {
+                depth++;
+            } else if (current == ')') {
+                depth--;
+                if (depth == 0) {
+                    return i;
+                }
+            }
+        }
+        return -1;
+    }
+
+    private static boolean isInstanceofKeyword(String expression, int index) {
+        String keyword = "instanceof";
+        if (index < 0 || index + keyword.length() > expression.length()) {
+            return false;
+        }
+        return expression.regionMatches(index, keyword, 0, keyword.length());
+    }
+
+    private static int parseTypeNameEnd(String expression, int start) {
+        if (start >= expression.length()
+            || !Character.isJavaIdentifierStart(expression.charAt(start))) {
+            return -1;
+        }
+        int cursor = start + 1;
+        while (cursor < expression.length()
+            && Character.isJavaIdentifierPart(expression.charAt(cursor))) {
+            cursor++;
+        }
+        while (cursor + 1 < expression.length()
+            && expression.charAt(cursor) == '.'
+            && Character.isJavaIdentifierStart(expression.charAt(cursor + 1))) {
+            cursor += 2;
+            while (cursor < expression.length()
+                && Character.isJavaIdentifierPart(expression.charAt(cursor))) {
+                cursor++;
+            }
+        }
+        if (cursor + 1 < expression.length()
+            && expression.charAt(cursor) == '['
+            && expression.charAt(cursor + 1) == ']') {
+            cursor += 2;
+        }
+        return cursor;
+    }
+
+    /**
+     * 标记表达式中的引号字符位置，包含引号本身和转义字符。
+     * 名称改写和 instanceof 转换只处理未标记区间。
+     */
+    private static boolean[] markQuotedCharacters(String expression) {
+        boolean[] quoted = new boolean[expression.length()];
+        char quote = 0;
+        for (int i = 0; i < expression.length(); i++) {
+            char current = expression.charAt(i);
+            if (quote != 0) {
+                quoted[i] = true;
+                if (current == quote && !isEscaped(expression, i)) {
+                    quote = 0;
+                }
+            } else if (current == '\'' || current == '"') {
+                quote = current;
+                quoted[i] = true;
+            }
+        }
+        return quoted;
     }
 
     /**
@@ -235,24 +627,28 @@ public class NfCalculator {
             nfContext.getVisibleVariables(),
             nfContext.getResolvedImportValues(NfCalculator::resolveClass)
         );
+        context.set(LITERAL_INTERPOLATOR_NAME, new LiteralInterpolator(nfContext));
 
         // 特殊处理：如果表达式只是单个标识符，检查是否是函数引用变量
         // 函数引用变量不能参与表达式计算，只能作为参数传递
         String trimmedExpression = expression.trim();
         if (isValidIdentifier(trimmedExpression)) {
-            // 检查是否是函数引用变量
-            if (nfContext.hasFunRef(trimmedExpression)) {
+            // 函数引用变量按词法作用域解析，不读取其他函数的局部引用
+            FunRefInfo visibleFunRef = nfContext.getVisibleFunRef(trimmedExpression);
+            if (visibleFunRef != null) {
                 // 直接返回函数引用对象，不参与表达式计算
-                return nfContext.getFunRef(trimmedExpression);
+                return visibleFunRef;
             }
             // 检查是否是已定义的函数（函数名也可以作为函数引用使用）
-            if (nfContext.hasFunction(trimmedExpression)) {
+            if (!nfContext.hasVisibleFunctionReference(trimmedExpression)
+                && nfContext.hasFunction(trimmedExpression)) {
                 // 创建函数引用并返回
                 FunDefInfo funDef = nfContext.getFunction(trimmedExpression);
                 return FunRefInfo.createFunRef(
                     trimmedExpression,
                     funDef,
-                    null  // funTypeInfo
+                    null,  // funTypeInfo
+                    nfContext
                 );
             }
         }
@@ -316,6 +712,14 @@ public class NfCalculator {
         } catch (NfTimeoutException e) {
             throw e;
         } catch (Exception e) {
+            // JEXL 可能包装惰性调用抛出的控制流异常，优先恢复原始超时/返回信号
+            Throwable controlFlow = findControlFlowCause(e);
+            if (controlFlow instanceof NfReturnException) {
+                throw (NfReturnException) controlFlow;
+            }
+            if (controlFlow instanceof NfTimeoutException) {
+                throw (NfTimeoutException) controlFlow;
+            }
             // 记录详细错误信息用于调试
             log.error("表达式计算错误 - 原始表达式: {}, 异常信息: {}", expression, e.getMessage(), e);
             throw new NfException(e, "表达式计算错误: {}, 错误详情: {}", expression, e.getMessage());
@@ -345,48 +749,23 @@ public class NfCalculator {
             return expression;
         }
 
-        // 匹配模式：脚本名称.变量名（但不匹配函数调用，即后面不能跟左括号）
-        // 使用正则表达式：\b([a-zA-Z_$][a-zA-Z0-9_$]*)\.([a-zA-Z_$][a-zA-Z0-9_$]*)(?!\s*\()
-        // (?!\s*\() 是负向前瞻，确保后面不是左括号（即不是函数调用）
-        java.util.regex.Matcher matcher = IMPORTED_SCRIPT_ACCESS_PATTERN.matcher(expression);
-        
-        StringBuffer sb = new StringBuffer();
-        boolean found = false;
-        
-        while (matcher.find()) {
-            String scriptName = matcher.group(1);
-            String varName = matcher.group(2);
-            
-            // 检查是否是导入的脚本
-            if (nfContext.hasImportedScript(scriptName)) {
-                // 获取导入脚本的作用域
-                NfContextScope scriptScope = nfContext.getImportedScriptScope(scriptName);
-                if (scriptScope != null) {
-                    // 从脚本作用域中获取变量
-                    NfVariableInfo varInfo = scriptScope.getVariable(varName);
-                    if (varInfo != null) {
-                        // 找到变量，生成临时变量名并存储值
-                        String tempVarName = tempVarScope.next("__script_" + scriptName + "_" + varName + "_");
-                        tempVarScope.put(tempVarName, varInfo.getValue());
-                        
-                        // 替换为临时变量
-                        matcher.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(tempVarName));
-                        found = true;
-                        continue;
-                    }
-                }
+        return rewriteRootMemberAccess(expression, (scriptName, varName) -> {
+            // 只在属性链根位置读取导入脚本变量：math.rate 改写，holder.math.rate 不改写
+            if (!nfContext.hasImportedScript(scriptName)) {
+                return null;
             }
-            
-            // 不是导入脚本访问，保留原样
-            matcher.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(matcher.group(0)));
-        }
-        
-        if (found) {
-            matcher.appendTail(sb);
-            return sb.toString();
-        }
-
-        return expression;
+            NfContextScope scriptScope = nfContext.getImportedScriptScope(scriptName);
+            if (scriptScope == null) {
+                return null;
+            }
+            NfVariableInfo varInfo = scriptScope.getVariable(varName);
+            if (varInfo == null) {
+                return null;
+            }
+            String tempVarName = tempVarScope.next("__script_" + scriptName + "_" + varName + "_");
+            tempVarScope.put(tempVarName, varInfo.getValue());
+            return tempVarName;
+        });
     }
 
     /**
@@ -405,44 +784,121 @@ public class NfCalculator {
             return expression;
         }
 
-        // 匹配模式：global.变量名
-        // 使用正则表达式：\bglobal\.([a-zA-Z_$][a-zA-Z0-9_$]*)
-        // \b 确保是完整的单词边界，避免匹配类似 myglobal.xxx 的情况
-        java.util.regex.Matcher matcher = GLOBAL_ACCESS_PATTERN.matcher(expression);
-
-        StringBuffer sb = new StringBuffer();
-        boolean found = false;
-
-        while (matcher.find()) {
-            String varName = matcher.group(1);
-
-            // 获取全局作用域（最顶层作用域，没有父作用域的作用域）
+        return rewriteRootMemberAccess(expression, (root, varName) -> {
+            // 只在属性链根位置解释 global：global.x 改写，outer.global.x 不改写
+            if (!"global".equals(root)) {
+                return null;
+            }
             NfContextScope globalScope = findGlobalScope(nfContext);
-            if (globalScope != null) {
-                // 从全局作用域中获取变量
-                NfVariableInfo varInfo = globalScope.getVariable(varName);
-                if (varInfo != null) {
-                    // 找到变量，生成临时变量名并存储值
-                    String tempVarName = tempVarScope.next("__global_" + varName + "_");
-                    tempVarScope.put(tempVarName, varInfo.getValue());
+            if (globalScope == null) {
+                return null;
+            }
+            NfVariableInfo varInfo = globalScope.getVariable(varName);
+            if (varInfo == null) {
+                return null;
+            }
+            String tempVarName = tempVarScope.next("__global_" + varName + "_");
+            tempVarScope.put(tempVarName, varInfo.getValue());
+            return tempVarName;
+        });
+    }
 
-                    // 替换为临时变量
-                    matcher.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(tempVarName));
-                    found = true;
-                    continue;
+    /**
+     * 根标识符.成员访问的替换回调。只对属性链根位置的普通变量读取调用。
+     */
+    private interface RootMemberResolver {
+        String resolve(String root, String member);
+    }
+
+    /**
+     * 只改写属性链根位置的 `root.member`，跳过引号内的文本、属性链中段和函数调用。
+     */
+    private static String rewriteRootMemberAccess(String expression, RootMemberResolver resolver) {
+        StringBuilder result = new StringBuilder(expression.length());
+        int i = 0;
+        int length = expression.length();
+        while (i < length) {
+            char current = expression.charAt(i);
+            if (current == '\'' || current == '"') {
+                int end = findQuotedEnd(expression, i);
+                result.append(expression, i, end + 1);
+                i = end + 1;
+                continue;
+            }
+            if (!Character.isJavaIdentifierStart(current)) {
+                result.append(current);
+                i++;
+                continue;
+            }
+
+            int rootStart = i;
+            i++;
+            while (i < length && Character.isJavaIdentifierPart(expression.charAt(i))) {
+                i++;
+            }
+            int rootEnd = i;
+
+            int dotIndex = skipWhitespaceForward(expression, i);
+            if (dotIndex < length && expression.charAt(dotIndex) == '.' && isRootPosition(expression, rootStart)) {
+                int memberStart = skipWhitespaceForward(expression, dotIndex + 1);
+                if (memberStart < length && Character.isJavaIdentifierStart(expression.charAt(memberStart))) {
+                    int memberEnd = memberStart + 1;
+                    while (memberEnd < length && Character.isJavaIdentifierPart(expression.charAt(memberEnd))) {
+                        memberEnd++;
+                    }
+                    int afterMember = skipWhitespaceForward(expression, memberEnd);
+                    boolean functionCall = afterMember < length && expression.charAt(afterMember) == '(';
+                    if (!functionCall) {
+                        String replacement = resolver.resolve(
+                            expression.substring(rootStart, rootEnd),
+                            expression.substring(memberStart, memberEnd));
+                        if (replacement != null) {
+                            result.append(replacement);
+                            i = memberEnd;
+                            continue;
+                        }
+                    }
                 }
             }
 
-            // 没有找到全局变量，保留原样（运行时会报错）
-            matcher.appendReplacement(sb, java.util.regex.Matcher.quoteReplacement(matcher.group(0)));
+            result.append(expression, rootStart, rootEnd);
         }
+        return result.toString();
+    }
 
-        if (found) {
-            matcher.appendTail(sb);
-            return sb.toString();
+    private static int findQuotedEnd(String expression, int quoteStart) {
+        char quote = expression.charAt(quoteStart);
+        for (int i = quoteStart + 1; i < expression.length(); i++) {
+            if (expression.charAt(i) == quote && !isEscaped(expression, i)) {
+                return i;
+            }
         }
+        return expression.length() - 1;
+    }
 
-        return expression;
+    private static int skipWhitespaceForward(String expression, int index) {
+        int cursor = index;
+        while (cursor < expression.length() && Character.isWhitespace(expression.charAt(cursor))) {
+            cursor++;
+        }
+        return cursor;
+    }
+
+    /**
+     * 判断标识符是否位于属性链根部。前置字符为点或右括号/右方括号/右大括号时，
+     * 该标识符是上一条属性链的成员，不是根。
+     */
+    private static boolean isRootPosition(String expression, int identifierStart) {
+        int cursor = identifierStart - 1;
+        while (cursor >= 0 && Character.isWhitespace(expression.charAt(cursor))) {
+            cursor--;
+        }
+        if (cursor < 0) {
+            return true;
+        }
+        char previous = expression.charAt(cursor);
+        return previous != '.' && previous != ')' && previous != ']' && previous != '}'
+            && !Character.isJavaIdentifierPart(previous);
     }
 
     /**
@@ -480,18 +936,50 @@ public class NfCalculator {
 
         String currentExpression = expression;
         while (true) {
-            PreparedFunctionCall preparedCall = prepareLastFunctionCall(currentExpression, nfContext);
-            if (preparedCall == null) {
+            // 一次括号栈扫描收集当前表达式的所有最外层调用；外层调用覆盖参数中的内层调用。
+            List<FunctionCallInfo> calls = findOutermostFunctionCalls(currentExpression, nfContext);
+            if (calls.isEmpty()) {
                 return currentExpression;
             }
 
-            Object returnValue = executeFunctionCall(preparedCall, nfContext);
-            String tempVarName = tempVarScope.next(preparedCall.callInfo.isScriptCall() ? "__script_fun_call_" : "__fun_call_");
-            tempVarScope.put(tempVarName, returnValue);
+            StringBuilder rewritten = new StringBuilder(currentExpression.length() + 32);
+            int lastEnd = 0;
+            for (FunctionCallInfo callInfo : calls) {
+                if (callInfo.getStartPos() < lastEnd) {
+                    continue;
+                }
+                PreparedFunctionCall preparedCall = prepareFunctionCall(currentExpression, callInfo);
+                if (preparedCall == null) {
+                    // 与旧实现一致：保留此前已完成的替换，未准备的调用交给 JEXL 报错
+                    rewritten.append(currentExpression, lastEnd, currentExpression.length());
+                    return rewritten.toString();
+                }
+                String tempVarName = tempVarScope.next(callInfo.isScriptCall()
+                    ? "__script_fun_call_" : "__fun_call_");
+                tempVarScope.put(tempVarName, new DeferredFunctionCall(preparedCall, nfContext));
+                rewritten.append(currentExpression, lastEnd, callInfo.getStartPos());
+                rewritten.append(tempVarName).append(".get()");
+                lastEnd = callInfo.getEndPos();
+            }
+            rewritten.append(currentExpression, lastEnd, currentExpression.length());
+            currentExpression = rewritten.toString();
+        }
+    }
 
-            currentExpression = currentExpression.substring(0, preparedCall.callInfo.getStartPos()) +
-                tempVarName +
-                currentExpression.substring(preparedCall.callInfo.getEndPos());
+    /**
+     * JEXL 求值到对应节点时才执行的 NF/导入脚本/Java 回调方法。
+     */
+    public static final class DeferredFunctionCall {
+        private final PreparedFunctionCall preparedCall;
+        private final NfContext nfContext;
+
+        private DeferredFunctionCall(PreparedFunctionCall preparedCall, NfContext nfContext) {
+            this.preparedCall = preparedCall;
+            this.nfContext = nfContext;
+        }
+
+        public Object get() {
+            return executeFunctionCall(preparedCall, nfContext);
         }
     }
 
@@ -533,20 +1021,25 @@ public class NfCalculator {
     }
 
     /**
-     * 查找最后一个函数调用（最内层）
+     * 查找源码中最靠左的函数调用。外层调用会覆盖其参数中的内层调用，
+     * 从而先把完整调用替换为惰性节点，参数中的调用在真正执行时再解析。
      *
      * @param expression 表达式
      * @param nfContext NF上下文
      * @return 函数调用信息，如果没有找到返回null
      */
-    private static FunctionCallInfo findLastFunctionCall(String expression, NfContext nfContext) {
-        if (expression == null || expression.isEmpty() ||
-            expression.indexOf('(') < 0 || expression.indexOf(')') < 0) {
-            return null;
+    /**
+     * 收集源码中所有最外层函数调用。内层调用被外层调用包含时不单独替换，
+     * 保证“外层调用覆盖内层调用”的现有语义。
+     */
+    private static List<FunctionCallInfo> findOutermostFunctionCalls(String expression, NfContext nfContext) {
+        if (expression == null || expression.isEmpty()
+            || expression.indexOf('(') < 0 || expression.indexOf(')') < 0) {
+            return Collections.emptyList();
         }
 
         java.util.ArrayDeque<Integer> parenStack = new java.util.ArrayDeque<>();
-        FunctionCallInfo lastCall = null;
+        List<FunctionCallInfo> calls = new java.util.ArrayList<>();
         boolean inSingleQuote = false;
         boolean inDoubleQuote = false;
 
@@ -585,13 +1078,41 @@ public class NfCalculator {
 
             int lparenIndex = parenStack.pop();
             FunctionCallInfo callInfo = resolveFunctionCall(expression, lparenIndex, i + 1, nfContext);
-            if (callInfo != null &&
-                (lastCall == null || callInfo.getStartPos() > lastCall.getStartPos())) {
-                lastCall = callInfo;
+            if (callInfo == null) {
+                continue;
+            }
+
+            // 内层调用先入栈；外层调用闭合时移除被它包含的调用。
+            boolean contained = false;
+            for (int j = calls.size() - 1; j >= 0; j--) {
+                FunctionCallInfo existing = calls.get(j);
+                if (existing.getStartPos() >= callInfo.getStartPos()
+                    && existing.getEndPos() <= callInfo.getEndPos()) {
+                    calls.remove(j);
+                }
+            }
+            for (FunctionCallInfo existing : calls) {
+                if (callInfo.getStartPos() >= existing.getStartPos()
+                    && callInfo.getEndPos() <= existing.getEndPos()) {
+                    contained = true;
+                    break;
+                }
+            }
+            if (!contained) {
+                calls.add(callInfo);
             }
         }
 
-        return lastCall;
+        if (calls.isEmpty()) {
+            return Collections.emptyList();
+        }
+        Collections.sort(calls, new java.util.Comparator<FunctionCallInfo>() {
+            @Override
+            public int compare(FunctionCallInfo left, FunctionCallInfo right) {
+                return Integer.compare(left.getStartPos(), right.getStartPos());
+            }
+        });
+        return calls;
     }
 
     private static FunctionCallInfo resolveFunctionCall(String expression, int lparenIndex, int endPos, NfContext nfContext) {
@@ -632,25 +1153,63 @@ public class NfCalculator {
             }
 
             String targetName = expression.substring(targetStart, targetIdentifierEnd);
-            if (nfContext.hasImportedScript(targetName)) {
+            // 只有属性链根部的 math.size() 才解释为导入脚本调用；
+            // holder.math.size() 的目标是 holder.math，按普通对象链处理。
+            int chainRootStart = findChainRootStart(expression, targetStart);
+            boolean singleTarget = chainRootStart == targetStart;
+            if (singleTarget && nfContext.hasImportedScript(targetName)) {
                 NfContext scriptContext = nfContext.getImportedScriptContext(targetName);
                 if (scriptContext != null && scriptContext.hasFunction(methodName)) {
                     return new FunctionCallInfo(targetStart, endPos, true, methodName, targetName);
                 }
             }
 
-            String functionCallExpr = expression.substring(targetStart, endPos);
-            if (isJavaMethodCallCandidate(functionCallExpr, targetName, nfContext)) {
-                return new FunctionCallInfo(targetStart, endPos, false, targetName + "." + methodName, null);
+            int rootEnd = chainRootStart;
+            while (rootEnd < expression.length() && Character.isJavaIdentifierPart(expression.charAt(rootEnd))) {
+                rootEnd++;
+            }
+            String rootName = expression.substring(chainRootStart, rootEnd);
+            String functionCallExpr = expression.substring(chainRootStart, endPos);
+            if (isJavaMethodCallCandidate(functionCallExpr, rootName, nfContext)) {
+                String methodPath = expression.substring(chainRootStart, lparenIndex).replaceAll("\\s+", "");
+                return new FunctionCallInfo(chainRootStart, endPos, false, methodPath, null);
             }
             return null;
         }
 
-        if (nfContext.hasFunction(methodName) || nfContext.hasFunRef(methodName)) {
+        if (isVisibleCallable(nfContext, methodName)) {
             return new FunctionCallInfo(methodStart, endPos, false, methodName, null);
         }
 
         return null;
+    }
+
+    /**
+     * 从属性链中的一个标识符向前找到链根。
+     * 例如 holder.math.apply 的 apply 目标为 math 时，返回 holder 的起始位置。
+     */
+    private static int findChainRootStart(String expression, int identifierStart) {
+        int rootStart = identifierStart;
+        while (true) {
+            int dot = skipWhitespaceBackward(expression, rootStart - 1);
+            if (dot < 0 || expression.charAt(dot) != '.') {
+                return rootStart;
+            }
+            int previousEnd = skipWhitespaceBackward(expression, dot - 1);
+            if (previousEnd < 0) {
+                return rootStart;
+            }
+            int previousStart = previousEnd;
+            while (previousStart >= 0 && Character.isJavaIdentifierPart(expression.charAt(previousStart))) {
+                previousStart--;
+            }
+            previousStart++;
+            if (previousStart > previousEnd
+                || !Character.isJavaIdentifierStart(expression.charAt(previousStart))) {
+                return rootStart;
+            }
+            rootStart = previousStart;
+        }
     }
 
     private static int skipWhitespaceBackward(String expression, int index) {
@@ -671,13 +1230,95 @@ public class NfCalculator {
         return (backslashCount & 1) == 1;
     }
 
+    private static Throwable findControlFlowCause(Throwable throwable) {
+        Throwable current = throwable;
+        int guard = 0;
+        while (current != null && guard < 32) {
+            if (current instanceof NfTimeoutException || current instanceof NfReturnException) {
+                return current;
+            }
+            current = current.getCause();
+            guard++;
+        }
+        return null;
+    }
+
     private static boolean isJavaMethodCallCandidate(String functionCallExpr,
-                                                     String targetName, NfContext nfContext) {
-        if (nfContext.getImportType(targetName) == null && nfContext.getVariable(targetName) == null) {
+                                                     String rootName, NfContext nfContext) {
+        if (nfContext.getImportType(rootName) == null && nfContext.getVariable(rootName) == null) {
             return false;
         }
 
-        return containsLambdaLikeArgument(functionCallExpr, nfContext);
+        return containsLambdaLikeArgument(functionCallExpr, nfContext)
+            || hasVarargsMethod(functionCallExpr, rootName, nfContext);
+    }
+
+    /**
+     * 判断表达式中的 Java 调用目标是否存在可变参数方法。
+     *
+     * <p>JEXL 对可变参数重载的反射调用可能传入错误类型的数组并抛出
+     * {@link ArrayStoreException}。命中可变参数方法时改走
+     * {@link FunCallSyntaxNode} 的统一方法选择，由它完成参数适配和方法缓存。</p>
+     */
+    private static boolean hasVarargsMethod(String functionCallExpr, String rootName,
+                                            NfContext nfContext) {
+        int lparen = functionCallExpr.indexOf('(');
+        if (lparen <= 0) {
+            return false;
+        }
+        String targetPath = functionCallExpr.substring(0, lparen).trim();
+        int lastDot = targetPath.lastIndexOf('.');
+        if (lastDot <= 0 || lastDot == targetPath.length() - 1) {
+            return false;
+        }
+        String methodName = targetPath.substring(lastDot + 1).trim();
+        String targetExpr = targetPath.substring(0, lastDot).trim();
+        // 多级属性目标需要运行时属性解析，交给 JEXL 的原路径处理。
+        if (!targetExpr.equals(rootName)) {
+            return false;
+        }
+
+        Class<?> targetClass;
+        String importType = nfContext.getImportType(rootName);
+        if (importType != null) {
+            targetClass = nfContext.getResolvedImportClass(rootName, NfCalculator::resolveClass);
+            if (targetClass == null) {
+                targetClass = resolveClass(importType);
+            }
+        } else {
+            NfVariableInfo variable = nfContext.getVariable(rootName);
+            if (variable == null || variable.getValue() == null) {
+                return false;
+            }
+            targetClass = variable.getValue().getClass();
+        }
+        if (targetClass == null) {
+            return false;
+        }
+
+        String cacheKey = targetClass.getName() + "#" + methodName;
+        Boolean cached = varargsMethodCache.getIfPresent(cacheKey);
+        if (cached != null) {
+            return cached;
+        }
+
+        boolean detected = false;
+        try {
+            for (java.lang.reflect.Method method : targetClass.getMethods()) {
+                if (method.getName().equals(methodName) && method.isVarArgs()) {
+                    detected = true;
+                    break;
+                }
+            }
+        } catch (RuntimeException ignored) {
+            // 反射不可用时保留 JEXL 原路径，不因探测本身改变脚本结果。
+            return false;
+        } catch (LinkageError ignored) {
+            // 类加载不完整时交由实际调用路径报错。
+            return false;
+        }
+        varargsMethodCache.put(cacheKey, detected);
+        return detected;
     }
 
     private static boolean containsLambdaLikeArgument(String functionCallExpr, NfContext nfContext) {
@@ -694,8 +1335,7 @@ public class NfCalculator {
             if (containsLambdaArrow(trimmedArgument)) {
                 return true;
             }
-            if (isValidIdentifier(trimmedArgument) &&
-                (nfContext.hasFunRef(trimmedArgument) || nfContext.hasFunction(trimmedArgument))) {
+            if (isValidIdentifier(trimmedArgument) && isVisibleCallable(nfContext, trimmedArgument)) {
                 return true;
             }
         }
@@ -826,10 +1466,21 @@ public class NfCalculator {
 
         if (paramTokens.size() == 1 && paramTokens.get(0).type == TokenType.IDENTIFIER) {
             String identifier = paramTokens.get(0).value;
-            return nfContext.hasFunRef(identifier) || nfContext.hasFunction(identifier);
+            return isVisibleCallable(nfContext, identifier);
         }
 
         return false;
+    }
+
+    /**
+     * 判断名称在当前词法作用域中是否是函数引用或函数名。
+     * 有同名函数引用变量时由变量遮蔽；普通标量变量不阻断函数名解析。
+     */
+    private static boolean isVisibleCallable(NfContext nfContext, String name) {
+        if (nfContext.getVisibleFunRef(name) != null) {
+            return true;
+        }
+        return !nfContext.hasVisibleFunctionReference(name) && nfContext.hasFunction(name);
     }
 
     public static Class<?> resolveClass(String className) {
@@ -850,15 +1501,11 @@ public class NfCalculator {
         }
     }
 
-    private static PreparedFunctionCall prepareLastFunctionCall(String expression, NfContext nfContext) {
-        FunctionCallInfo callInfo = findLastFunctionCall(expression, nfContext);
-        if (callInfo == null) {
-            return null;
-        }
-
+    private static PreparedFunctionCall prepareFunctionCall(String expression, FunctionCallInfo callInfo) {
         String functionCallExpr = expression.substring(callInfo.getStartPos(), callInfo.getEndPos());
         try {
-            return new PreparedFunctionCall(callInfo, functionCallExpr, tokenizeFunctionCallExpression(functionCallExpr));
+            return new PreparedFunctionCall(callInfo, functionCallExpr,
+                tokenizeFunctionCallExpression(functionCallExpr));
         } catch (Exception e) {
             return null;
         }

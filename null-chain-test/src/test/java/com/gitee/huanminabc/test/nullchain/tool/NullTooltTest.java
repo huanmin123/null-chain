@@ -1,6 +1,6 @@
 package com.gitee.huanminabc.test.nullchain.tool;
 
-import com.gitee.huanminabc.jcommon.test.PathUtil;
+import com.gitee.huanminabc.jcommon.file.PathUtil;
 import com.gitee.huanminabc.nullchain.Null;
 import com.gitee.huanminabc.nullchain.common.NullChainCheckException;
 import com.gitee.huanminabc.nullchain.tool.base64.Base64ByteDecodeTool;

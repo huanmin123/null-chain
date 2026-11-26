@@ -1,5 +1,6 @@
 package com.gitee.huanminabc.test.nullchain.leaf.http.websocket;
 
+import com.gitee.huanminabc.test.nullchain.leaf.http.support.LocalWebSocketServer;
 import lombok.extern.slf4j.Slf4j;
 import org.junit.jupiter.api.BeforeAll;
 
@@ -8,11 +9,8 @@ import org.junit.jupiter.api.BeforeAll;
  * 
  * <p>提供所有 WebSocket 测试类的公共常量和初始化方法。</p>
  * 
- * <p>运行前需要启动测试服务器：</p>
- * <pre>
- * cd null-chain-test/src/test/resources
- * node websocket-server.js
- * </pre>
+ * <p>测试服务由 {@link LocalWebSocketServer} 在首次访问时启动，使用随机本地端口，
+ * 不依赖外部进程或网络。</p>
  * 
  * @author huanmin
  * @since 1.1.2
@@ -21,16 +19,17 @@ import org.junit.jupiter.api.BeforeAll;
 public abstract class WebSocketBaseTest {
     
     /** WebSocket 服务器基础 URL */
-    protected static final String BASE_URL = "ws://localhost:3001";
+    protected static final String BASE_URL = LocalWebSocketServer.baseUrl();
+    
+    /** HTTP 形式的基础 URL，用于测试 http → ws 转换 */
+    protected static final String HTTP_BASE_URL = BASE_URL.replace("ws://", "http://");
     
     /** 默认超时时间（秒） */
     protected static final int TIMEOUT_SECONDS = 10;
     
     @BeforeAll
-    public static void checkServer() throws InterruptedException {
-        // 检查服务器是否运行
-        // 这里可以添加服务器健康检查逻辑
-        Thread.sleep(1000); // 等待服务器启动
+    public static void checkServer() {
+        log.info("WebSocket测试服务器检查完成，基础URL: {}", BASE_URL);
     }
 }
 

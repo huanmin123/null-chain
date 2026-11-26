@@ -1,7 +1,7 @@
 package com.gitee.huanminabc.test.nullchain.utils;    //读取文件
 
 
-import com.gitee.huanminabc.jcommon.test.PathUtil;
+import com.gitee.huanminabc.jcommon.file.PathUtil;
 
 import java.io.File;
 import java.io.InputStream;

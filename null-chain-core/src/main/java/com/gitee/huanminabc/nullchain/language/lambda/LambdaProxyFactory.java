@@ -1,6 +1,7 @@
 package com.gitee.huanminabc.nullchain.language.lambda;
 
 import com.gitee.huanminabc.nullchain.language.NfCalculator;
+import com.gitee.huanminabc.nullchain.language.NfBreakException;
 import com.gitee.huanminabc.nullchain.language.NfException;
 import com.gitee.huanminabc.nullchain.language.NfRun;
 import com.gitee.huanminabc.nullchain.language.NfReturnException;
@@ -12,6 +13,7 @@ import com.gitee.huanminabc.nullchain.language.internal.NfContextScope;
 import com.gitee.huanminabc.nullchain.language.internal.NfContextScopeType;
 import com.gitee.huanminabc.nullchain.language.internal.NfVariableInfo;
 import com.gitee.huanminabc.nullchain.language.syntaxNode.SyntaxNode;
+import com.gitee.huanminabc.nullchain.language.syntaxNode.SyntaxNodeFactory;
 import lombok.extern.slf4j.Slf4j;
 
 import java.lang.reflect.InvocationHandler;
@@ -44,6 +46,7 @@ public class LambdaProxyFactory {
         private final Map<String, String> taskSnapshot;
         private final Map<String, FunDefInfo> functionSnapshot;
         private final Map<String, FunRefInfo> funRefSnapshot;
+        private final Map<String, NfVariableInfo> variableSnapshot;
         private final Map<Class<?>, Class<?>> interfaceDefaultImplSnapshot;
         private final Map<String, NfContextScope> importedScriptScopeSnapshot;
         private final Map<String, NfContext> importedScriptContextSnapshot;
@@ -55,6 +58,7 @@ public class LambdaProxyFactory {
                 taskSnapshot = Collections.emptyMap();
                 functionSnapshot = Collections.emptyMap();
                 funRefSnapshot = Collections.emptyMap();
+                variableSnapshot = Collections.emptyMap();
                 interfaceDefaultImplSnapshot = Collections.emptyMap();
                 importedScriptScopeSnapshot = Collections.emptyMap();
                 importedScriptContextSnapshot = Collections.emptyMap();
@@ -66,15 +70,25 @@ public class LambdaProxyFactory {
             taskSnapshot = new HashMap<>(context.getTaskMap());
             functionSnapshot = new HashMap<>(context.getFunctionMap());
             funRefSnapshot = new HashMap<>(context.getFunRefMap());
+            variableSnapshot = snapshotVisibleVariables(context);
             interfaceDefaultImplSnapshot = new HashMap<>(context.getInterfaceDefaultImplMap());
             importedScriptScopeSnapshot = new HashMap<>(context.getImportedScriptScopeMap());
             importedScriptContextSnapshot = new HashMap<>(context.getImportedScriptContextMap());
             importedScriptNameSnapshot = new HashMap<>(context.getImportedScriptNameMap());
         }
 
+        private static Map<String, NfVariableInfo> snapshotVisibleVariables(NfContext context) {
+            try {
+                return new HashMap<>(context.getVisibleVariableInfos());
+            } catch (IllegalStateException e) {
+                // 已清理的上下文无法再读取作用域链；保留原有 detached 行为，由代理执行时报缺失变量。
+                return Collections.emptyMap();
+            }
+        }
+
         private NfContext createExecutionContext() {
             NfContext detachedContext = new NfContext();
-            NfRun.prepareContext(detachedContext, null, null);
+            NfContextScope detachedMainScope = NfRun.prepareContext(detachedContext, null, null);
             detachedContext.endExecution();
 
             detachedContext.getImportMap().clear();
@@ -89,6 +103,11 @@ public class LambdaProxyFactory {
             detachedContext.getFunctionMap().putAll(functionSnapshot);
             detachedContext.getFunRefMap().clear();
             detachedContext.getFunRefMap().putAll(funRefSnapshot);
+
+            detachedMainScope.getValue().clear();
+            for (NfVariableInfo variable : variableSnapshot.values()) {
+                detachedMainScope.addVariable(variable);
+            }
 
             detachedContext.getInterfaceDefaultImplMap().clear();
             detachedContext.getInterfaceDefaultImplMap().putAll(interfaceDefaultImplSnapshot);
@@ -179,16 +198,24 @@ public class LambdaProxyFactory {
 
         log.debug("开始执行 Lambda: {}, 函数体节点数: {}", funRef, funDef.getBodyNodes().size());
 
-        NfContext executionContext = context;
+        // 命名函数引用优先使用仍可用的定义方上下文；定义方已清理时沿用调用方传入的
+        // （Java SAM 代理可能是清理前保存的 detached 快照）上下文。
+        NfContext ownerContext = funRef.getOwnerContext();
+        NfContext executionContext = isContextUsable(ownerContext) ? ownerContext : context;
         boolean temporaryContext = false;
-        if (!isContextUsable(context)) {
+        if (!isContextUsable(executionContext)) {
             log.debug("Lambda 使用临时 detached 上下文执行");
             executionContext = DetachedContextSnapshot.EMPTY.createExecutionContext();
             temporaryContext = true;
         }
 
-        // 使用捕获时的作用域作为父作用域
-        String parentScopeId = funRef.getCaptureScopeId();
+        // 命名函数使用定义方主作用域；Lambda 使用捕获时的作用域作为父作用域
+        String parentScopeId;
+        if (funRef.isLambda()) {
+            parentScopeId = funRef.getCaptureScopeId();
+        } else {
+            parentScopeId = executionContext.getMainScopeId();
+        }
         if (parentScopeId == null || executionContext.getScope(parentScopeId) == null) {
             parentScopeId = executionContext.getMainScopeId();
         }
@@ -234,26 +261,14 @@ public class LambdaProxyFactory {
             // 执行 Lambda 函数体
             log.debug("开始执行 Lambda 函数体，节点数: {}", funDef.getBodyNodes().size());
             try {
-                for (int i = 0; i < funDef.getBodyNodes().size(); i++) {
-                    SyntaxNode node = funDef.getBodyNodes().get(i);
-                    log.debug("执行节点 [{}/{}]: {} (类型: {})", i + 1, funDef.getBodyNodes().size(),
-                        node.getClass().getSimpleName(), node);
-                    try {
-                        node.run(executionContext, node);
-                        log.debug("节点 [{}/{}] 执行成功", i + 1, funDef.getBodyNodes().size());
-                    } catch (NfReturnException e) {
-                        // NfReturnException 是正常的函数返回，不是错误
-                        log.debug("节点 [{}/{}] 执行并触发函数返回 (NfReturnException)", i + 1, funDef.getBodyNodes().size());
-                        break; // 提前终止函数体执行
-                    } catch (Exception e) {
-                        log.error("节点 [{}/{}] 执行失败: {} - {}", i + 1, funDef.getBodyNodes().size(),
-                            e.getClass().getSimpleName(), e.getMessage(), e);
-                        throw e;
-                    }
-                }
+                // 与普通函数共用同一套语句执行和返回信号处理，保证块后作用域恢复
+                SyntaxNodeFactory.executeAll(funDef.getBodyNodes(), executionContext);
             } catch (NfReturnException e) {
-                // 捕获顶层 NfReturnException
-                log.debug("捕获到 NfReturnException，表示函数正常返回");
+                // 正常的函数返回，return语句已经将返回值存储到$__return__变量中
+                log.debug("Lambda 执行并触发函数返回 (NfReturnException)");
+            } catch (NfBreakException e) {
+                // break 不能穿透 Lambda 边界
+                throw new NfException("Line:{}, break 不能跨 Lambda 边界使用", line);
             }
 
             // 获取返回值
@@ -336,6 +351,7 @@ public class LambdaProxyFactory {
                 }
                 FunRefInfo nestedFunRef = (FunRefInfo) value;
                 lambdaScope.addVariable(new NfVariableInfo(param.getName(), value, FunRefInfo.class, true, nestedFunRef));
+                // 同步维护函数引用索引；运行时按 Lambda 作用域中的绑定解析
                 context.addFunRef(param.getName(), nestedFunRef);
                 continue;
             }
@@ -385,7 +401,7 @@ public class LambdaProxyFactory {
         return "lambda_" + LAMBDA_SCOPE_COUNTER.incrementAndGet();
     }
 
-    private static boolean isContextUsable(NfContext context) {
+    public static boolean isContextUsable(NfContext context) {
         if (context == null) {
             return false;
         }

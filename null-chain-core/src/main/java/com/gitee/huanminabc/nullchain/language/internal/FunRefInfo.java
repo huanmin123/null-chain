@@ -56,6 +56,12 @@ public class FunRefInfo {
     private FunTypeInfo funTypeInfo;
 
     /**
+     * 命名函数定义所属的上下文。调用函数引用时优先使用该上下文的主作用域，
+     * 避免从调用点读取局部变量。Lambda 仍使用 captureScopeId。
+     */
+    private transient NfContext ownerContext;
+
+    /**
      * 判断两个函数引用是否相等
      * 相等条件：函数名相同或函数定义信息相同
      *
@@ -105,7 +111,15 @@ public class FunRefInfo {
      * @return 函数引用信息
      */
     public static FunRefInfo createFunRef(String functionName, FunDefInfo funDefInfo, FunTypeInfo funTypeInfo) {
-        return new FunRefInfo(functionName, funDefInfo, false, null, null, funTypeInfo);
+        return createFunRef(functionName, funDefInfo, funTypeInfo, null);
+    }
+
+    /**
+     * 创建绑定定义方上下文的命名函数引用。
+     */
+    public static FunRefInfo createFunRef(String functionName, FunDefInfo funDefInfo,
+                                          FunTypeInfo funTypeInfo, NfContext ownerContext) {
+        return new FunRefInfo(functionName, funDefInfo, false, null, null, funTypeInfo, ownerContext);
     }
 
     /**
@@ -121,6 +135,6 @@ public class FunRefInfo {
                                           Map<String, Object> capturedVariables,
                                           String captureScopeId,
                                           FunTypeInfo funTypeInfo) {
-        return new FunRefInfo(null, funDefInfo, true, capturedVariables, captureScopeId, funTypeInfo);
+        return new FunRefInfo(null, funDefInfo, true, capturedVariables, captureScopeId, funTypeInfo, null);
     }
 }

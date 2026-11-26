@@ -1,6 +1,7 @@
 package com.gitee.huanminabc.nullchain.language.syntaxNode.linenode;
 
 import com.gitee.huanminabc.nullchain.language.NfCalculator;
+import com.gitee.huanminabc.nullchain.language.NfBreakException;
 import com.gitee.huanminabc.nullchain.language.NfException;
 import com.gitee.huanminabc.nullchain.language.NfReturnException;
 import com.gitee.huanminabc.nullchain.language.internal.FunDefInfo;
@@ -21,6 +22,8 @@ import com.gitee.huanminabc.nullchain.language.token.TokenType;
 import com.gitee.huanminabc.nullchain.language.utils.SyntaxNodeUtil;
 import com.gitee.huanminabc.nullchain.language.utils.TokenUtil;
 import com.gitee.huanminabc.nullchain.language.NfSynta;
+import com.github.benmanes.caffeine.cache.Cache;
+import com.github.benmanes.caffeine.cache.Caffeine;
 import lombok.Data;
 import lombok.EqualsAndHashCode;
 import lombok.extern.slf4j.Slf4j;
@@ -46,6 +49,16 @@ import java.util.List;
 @Data
 public class FunCallSyntaxNode extends LineSyntaxNode {
     private static final Object METHOD_ARG_INCOMPATIBLE = new Object();
+    private static final Object METHOD_NO_MATCH = new Object();
+
+    /**
+     * 方法选择缓存：只缓存与执行上下文无关的“目标类 + 方法名 + 静态性 + 参数类型”
+     * 到 Method 的选择结果。函数式接口代理仍在每次调用时按当前上下文创建，
+     * 不缓存绑定旧上下文的代理对象。key 使用 Class 身份，动态类加载器产生的新类
+     * 不会命中旧条目；缓存有界，旧类按 LRU 淘汰，不参与新类的解析。
+     */
+    private static final Cache<MethodSelectionKey, Object> METHOD_SELECTION_CACHE =
+        Caffeine.newBuilder().maximumSize(1024).build();
 
 
     public FunCallSyntaxNode() {
@@ -167,33 +180,22 @@ public class FunCallSyntaxNode extends LineSyntaxNode {
                 syntaxNode.getLine(), syntaxNode);
         }
 
-        // 解析函数名（支持普通函数调用和导入脚本的函数调用）
-        String functionName;
-        if (valueTokens.get(0).type == TokenType.IDENTIFIER && 
-            valueTokens.size() > 1 && 
-            valueTokens.get(1).type == TokenType.DOT) {
-            // 导入脚本的函数调用：脚本名称.函数名(...)
-            if (valueTokens.size() < 4 || valueTokens.get(2).type != TokenType.IDENTIFIER) {
-                throw new NfException("Line:{} ,函数调用语法错误，导入脚本函数调用格式应为: 脚本名称.函数名(...) , syntax: {}",
-                    syntaxNode.getLine(), syntaxNode);
-            }
-            // 合并脚本名称和函数名为完整函数名（带点号）
-            functionName = valueTokens.get(0).value + "." + valueTokens.get(2).value;
-        } else if (valueTokens.get(0).type == TokenType.IDENTIFIER) {
-            // 普通函数调用：函数名(...)
-            functionName = valueTokens.get(0).value;
-        } else {
+        // 解析函数名（支持普通函数、导入脚本函数和多级对象方法链）
+        if (valueTokens.get(0).type != TokenType.IDENTIFIER) {
             throw new NfException("Line:{} ,函数调用语法错误，函数名必须是标识符 , syntax: {}",
                 syntaxNode.getLine(), syntaxNode);
         }
+        StringBuilder functionNameBuilder = new StringBuilder(valueTokens.get(0).value);
+        int lparenIndex = 1;
+        while (lparenIndex + 1 < valueTokens.size()
+            && valueTokens.get(lparenIndex).type == TokenType.DOT
+            && valueTokens.get(lparenIndex + 1).type == TokenType.IDENTIFIER) {
+            functionNameBuilder.append('.').append(valueTokens.get(lparenIndex + 1).value);
+            lparenIndex += 2;
+        }
+        String functionName = functionNameBuilder.toString();
 
         // 解析参数列表（先解析，因为脚本函数调用也需要参数）
-        // 确定左括号的位置（普通函数调用在第1个token后，导入脚本函数调用在第3个token后）
-        int lparenIndex = 1;
-        if (functionName.contains(".")) {
-            lparenIndex = 3; // 导入脚本函数调用：脚本名 DOT 函数名 LPAREN
-        }
-        
         if (valueTokens.size() <= lparenIndex || valueTokens.get(lparenIndex).type != TokenType.LPAREN) {
             throw new NfException("Line:{} ,函数调用语法错误，函数名后必须是左括号'(' , syntax: {}",
                 syntaxNode.getLine(), syntaxNode);
@@ -255,14 +257,15 @@ public class FunCallSyntaxNode extends LineSyntaxNode {
             return executeObjectMethodCall(functionName, paramTokens, context, syntaxNode);
         }
 
-        // 新增：检查是否是函数引用变量调用
-        if (context.hasFunRef(functionName)) {
-            FunRefInfo funRef = context.getFunRef(functionName);
-            return executeFunRef(context, funRef, paramTokens, syntaxNode);
+        // 函数引用变量按词法作用域解析，避免命中其他函数的参数或局部引用
+        FunRefInfo visibleFunRef = context.getVisibleFunRef(functionName);
+        if (visibleFunRef != null) {
+            return executeFunRef(context, visibleFunRef, paramTokens, syntaxNode);
         }
 
-        // 普通函数调用（当前上下文的函数）
-        FunDefInfo funDef = context.getFunction(functionName);
+        // 普通函数调用（当前上下文的函数）；同名函数引用变量会遮蔽函数名
+        FunDefInfo funDef = context.hasVisibleFunctionReference(functionName)
+            ? null : context.getFunction(functionName);
         if (funDef == null) {
             throw new NfException("Line:{} ,函数 {} 未定义 , syntax: {}",
                 syntaxNode.getLine(), functionName, syntaxNode);
@@ -274,9 +277,8 @@ public class FunCallSyntaxNode extends LineSyntaxNode {
                 syntaxNode.getLine(), functionName, syntaxNode);
         }
 
-        // 在解析参数之前保存当前作用域ID，作为函数作用域的父作用域
-        // 这很关键，因为参数解析过程中可能会改变currentScopeId
-        String parentScopeId = context.getCurrentScopeId();
+        // 词法作用域：顶层函数体读取定义所在脚本的全局绑定，不读取调用者局部变量
+        String parentScopeId = context.getMainScopeId();
 
         // 解析参数值（在函数作用域创建之前，使用调用时的作用域）
         List<Object> paramValues = parseParameterValues(paramTokens, context, syntaxNode.getLine());
@@ -341,8 +343,17 @@ public class FunCallSyntaxNode extends LineSyntaxNode {
                 syntaxNode.getLine(), funRef.getFunctionName(), syntaxNode);
         }
 
-        // 保存当前作用域ID，作为函数作用域的父作用域
-        String parentScopeId = context.getCurrentScopeId();
+        // 命名函数引用与直接调用使用同一词法作用域：定义方上下文的主作用域。
+        // 参数仍然在调用方求值，函数体在定义方上下文中执行。定义方已清理时
+        // 回退调用方上下文，避免 detached 回调或复用路径直接抛裸 IllegalStateException。
+        NfContext ownerContext = funRef.getOwnerContext();
+        NfContext executionContext = LambdaProxyFactory.isContextUsable(ownerContext)
+            ? ownerContext : context;
+        if (!LambdaProxyFactory.isContextUsable(executionContext)) {
+            throw new NfException("Line:{} ,函数引用 {} 的定义方和调用方上下文均不可用 , syntax: {}",
+                syntaxNode.getLine(), funRef.getFunctionName(), syntaxNode);
+        }
+        String parentScopeId = executionContext.getMainScopeId();
 
         // 解析参数值
         List<Object> paramValues = parseParameterValues(paramTokens, context, syntaxNode.getLine());
@@ -352,30 +363,38 @@ public class FunCallSyntaxNode extends LineSyntaxNode {
 
         // 创建函数作用域
         String functionScopeId = NfContext.generateScopeId();
-        NfContextScope functionScope = context.createScope(functionScopeId, parentScopeId, NfContextScopeType.ALL);
+        NfContextScope functionScope = executionContext.createScope(
+            functionScopeId, parentScopeId, NfContextScopeType.ALL);
 
-        // 保存当前作用域ID
-        String savedScopeId = context.getCurrentScopeId();
-
+        // 保存定义方上下文的当前作用域
+        String savedScopeId = executionContext.getCurrentScopeId();
+        boolean externalExecution = executionContext != context;
         try {
+            if (externalExecution) {
+                executionContext.startExecution();
+            }
+
             // 切换到函数作用域
-            context.switchScope(functionScopeId);
+            executionContext.switchScope(functionScopeId);
 
             // 设置函数参数
-            setupFunctionParameters(functionScope, funDef, paramValues, context,
+            setupFunctionParameters(functionScope, funDef, paramValues, executionContext,
                 funRef.getFunctionName(), syntaxNode.getLine(), syntaxNode);
 
             // 执行函数体
-            executeFunctionBody(funDef, context, funRef.getFunctionName(), syntaxNode);
+            executeFunctionBody(funDef, executionContext, funRef.getFunctionName(), syntaxNode);
 
             // 获取返回值
             return getReturnValue(functionScope);
 
         } finally {
             // 恢复作用域
-            context.switchScope(savedScopeId);
+            executionContext.switchScope(savedScopeId);
             // 清理函数作用域
-            context.removeScope(functionScopeId);
+            executionContext.removeScope(functionScopeId);
+            if (externalExecution) {
+                executionContext.endExecution();
+            }
         }
     }
 
@@ -503,31 +522,41 @@ public class FunCallSyntaxNode extends LineSyntaxNode {
     }
 
     private ResolvedMethodTarget resolveMethodTarget(String methodName, NfContext context, int line) {
-        int dotIndex = methodName.indexOf('.');
+        int dotIndex = methodName.lastIndexOf('.');
         if (dotIndex <= 0 || dotIndex == methodName.length() - 1) {
             throw new NfException("Line:{} ,Java方法调用格式错误: {}", line, methodName);
         }
 
-        String targetName = methodName.substring(0, dotIndex);
+        String targetPath = methodName.substring(0, dotIndex);
         String actualMethodName = methodName.substring(dotIndex + 1);
+        int firstDot = targetPath.indexOf('.');
+        String rootName = firstDot < 0 ? targetPath : targetPath.substring(0, firstDot);
+        String propertyPath = firstDot < 0 ? "" : targetPath.substring(firstDot + 1);
 
-        String importedType = context.getImportType(targetName);
+        String importedType = context.getImportType(rootName);
         if (importedType != null) {
-            Class<?> targetClass = context.getResolvedImportClass(targetName, NfCalculator::resolveClass);
+            if (!propertyPath.isEmpty()) {
+                throw new NfException("Line:{} ,Java方法调用暂不支持导入类型的多级目标: {}", line, targetPath);
+            }
+            Class<?> targetClass = context.getResolvedImportClass(rootName, NfCalculator::resolveClass);
             if (targetClass == null) {
                 targetClass = NfCalculator.resolveClass(importedType);
             }
             return new ResolvedMethodTarget(targetClass, null, actualMethodName, true);
         }
 
-        NfVariableInfo variableInfo = context.getVariable(targetName);
+        NfVariableInfo variableInfo = context.getVariable(rootName);
         if (variableInfo == null) {
-            throw new NfException("Line:{} ,Java方法调用目标 {} 不存在", line, targetName);
+            throw new NfException("Line:{} ,Java方法调用目标 {} 不存在", line, rootName);
         }
 
         Object targetValue = variableInfo.getValue();
         if (targetValue == null) {
-            throw new NfException("Line:{} ,Java方法调用目标 {} 为null", line, targetName);
+            throw new NfException("Line:{} ,Java方法调用目标 {} 为null", line, rootName);
+        }
+
+        if (!propertyPath.isEmpty()) {
+            targetValue = resolvePropertyPath(targetValue, propertyPath, line, targetPath);
         }
 
         if (targetValue instanceof Class<?>) {
@@ -537,8 +566,69 @@ public class FunCallSyntaxNode extends LineSyntaxNode {
         return new ResolvedMethodTarget(targetValue.getClass(), targetValue, actualMethodName, false);
     }
 
+    private Object resolvePropertyPath(Object target, String propertyPath, int line, String fullPath) {
+        Object current = target;
+        for (String property : propertyPath.split("\\.")) {
+            current = readProperty(current, property, line, fullPath);
+        }
+        return current;
+    }
+
+    private Object readProperty(Object target, String property, int line, String fullPath) {
+        if (target == null) {
+            throw new NfException("Line:{} ,Java方法调用目标 {} 的值为null", line, fullPath);
+        }
+        if (target instanceof java.util.Map<?, ?>) {
+            java.util.Map<?, ?> map = (java.util.Map<?, ?>) target;
+            if (!map.containsKey(property)) {
+                throw new NfException("Line:{} ,Java方法调用目标 {} 缺少属性 {}", line, fullPath, property);
+            }
+            return map.get(property);
+        }
+
+        try {
+            java.lang.reflect.Field field = target.getClass().getField(property);
+            return field.get(target);
+        } catch (NoSuchFieldException ignored) {
+            // 继续尝试 getter
+        } catch (IllegalAccessException e) {
+            throw new NfException(e, "Line:{} ,Java方法调用目标 {} 读取属性 {} 失败", line, fullPath, property);
+        }
+
+        String suffix = Character.toUpperCase(property.charAt(0)) + property.substring(1);
+        for (String getterName : new String[]{"get" + suffix, "is" + suffix}) {
+            try {
+                Method getter = target.getClass().getMethod(getterName);
+                if (getter.getParameterTypes().length == 0 && getter.getReturnType() != void.class) {
+                    return getter.invoke(target);
+                }
+            } catch (NoSuchMethodException ignored) {
+                // 尝试下一个 getter
+            } catch (InvocationTargetException e) {
+                Throwable cause = e.getTargetException() != null ? e.getTargetException() : e;
+                throw new NfException(cause, "Line:{} ,Java方法调用目标 {} 读取属性 {} 失败", line, fullPath, property);
+            } catch (IllegalAccessException e) {
+                throw new NfException(e, "Line:{} ,Java方法调用目标 {} 读取属性 {} 失败", line, fullPath, property);
+            }
+        }
+
+        throw new NfException("Line:{} ,Java方法调用目标 {} 缺少可读属性 {}", line, fullPath, property);
+    }
+
     private MethodMatch findBestMethodMatch(ResolvedMethodTarget target, List<Object> paramValues,
                                             NfContext context, int line) {
+        MethodSelectionKey key = MethodSelectionKey.of(target, paramValues);
+        Object cached = METHOD_SELECTION_CACHE.getIfPresent(key);
+        if (cached == METHOD_NO_MATCH) {
+            return null;
+        }
+        if (cached instanceof Method) {
+            MethodMatch cachedMatch = buildMethodMatch((Method) cached, paramValues, context, line);
+            if (cachedMatch != null) {
+                return cachedMatch;
+            }
+        }
+
         MethodMatch bestMatch = null;
         for (Method method : target.targetClass.getMethods()) {
             if (!method.getName().equals(target.methodName)) {
@@ -559,7 +649,69 @@ public class FunCallSyntaxNode extends LineSyntaxNode {
                 bestMatch = match;
             }
         }
+        METHOD_SELECTION_CACHE.put(key, bestMatch == null ? METHOD_NO_MATCH : bestMatch.method);
         return bestMatch;
+    }
+
+    /**
+     * 方法选择缓存键。参数只记录会影响重载选择的类别：运行时类、null、FunRefInfo。
+     * 不记录参数值、临时变量名或 NfContext，避免缓存跨执行绑定旧状态。
+     */
+    private static final class MethodSelectionKey {
+        private static final class NullArgumentType {
+        }
+
+        private final Class<?> targetClass;
+        private final String methodName;
+        private final boolean staticCall;
+        private final List<Class<?>> argumentTypes;
+
+        private MethodSelectionKey(Class<?> targetClass, String methodName, boolean staticCall,
+                                   List<Class<?>> argumentTypes) {
+            this.targetClass = targetClass;
+            this.methodName = methodName;
+            this.staticCall = staticCall;
+            this.argumentTypes = argumentTypes;
+        }
+
+        private static MethodSelectionKey of(ResolvedMethodTarget target, List<Object> paramValues) {
+            List<Class<?>> types = new ArrayList<>(paramValues.size());
+            for (Object value : paramValues) {
+                if (value == null) {
+                    types.add(NullArgumentType.class);
+                } else if (value instanceof FunRefInfo) {
+                    types.add(FunRefInfo.class);
+                } else {
+                    types.add(value.getClass());
+                }
+            }
+            return new MethodSelectionKey(target.targetClass, target.methodName,
+                target.staticCall, types);
+        }
+
+        @Override
+        public boolean equals(Object other) {
+            if (this == other) {
+                return true;
+            }
+            if (!(other instanceof MethodSelectionKey)) {
+                return false;
+            }
+            MethodSelectionKey that = (MethodSelectionKey) other;
+            return staticCall == that.staticCall
+                && targetClass == that.targetClass
+                && methodName.equals(that.methodName)
+                && argumentTypes.equals(that.argumentTypes);
+        }
+
+        @Override
+        public int hashCode() {
+            int result = System.identityHashCode(targetClass);
+            result = 31 * result + methodName.hashCode();
+            result = 31 * result + (staticCall ? 1 : 0);
+            result = 31 * result + argumentTypes.hashCode();
+            return result;
+        }
     }
 
     private MethodMatch buildMethodMatch(Method method, List<Object> paramValues, NfContext context, int line) {
@@ -805,13 +957,13 @@ public class FunCallSyntaxNode extends LineSyntaxNode {
                 // 这样可以支持直接传递函数名作为参数（如 apply(add, 10, 20)）
                 if (paramTokens.size() == 1 && paramTokens.get(0).type == TokenType.IDENTIFIER) {
                     String identifier = paramTokens.get(0).value;
-                    // 检查是否是函数引用变量
-                    if (context.hasFunRef(identifier)) {
-                        value = context.getFunRef(identifier);
-                    } else if (context.hasFunction(identifier)) {
+                    // 函数引用变量按词法作用域解析；普通同名变量继续走表达式求值
+                    value = context.getVisibleFunRef(identifier);
+                    if (value == null && !context.hasVisibleFunctionReference(identifier)
+                        && context.hasFunction(identifier)) {
                         // 检查是否是已定义的函数（函数名也可以作为函数引用使用）
                         FunDefInfo funDef = context.getFunction(identifier);
-                        value = FunRefInfo.createFunRef(identifier, funDef, null);
+                        value = FunRefInfo.createFunRef(identifier, funDef, null, context);
                     }
                 }
 
@@ -900,6 +1052,10 @@ public class FunCallSyntaxNode extends LineSyntaxNode {
         executeFunction(context, syntaxNode);
     }
 
+    private static String describeValueType(Object value) {
+        return value == null ? "null" : value.getClass().getSimpleName();
+    }
+
     /**
      * 设置函数参数
      * 
@@ -965,15 +1121,15 @@ public class FunCallSyntaxNode extends LineSyntaxNode {
                     FunRefInfo funRef = (FunRefInfo) paramValue;
                     // 标记为函数引用变量，让 JEXL 跳过它，由 FunCallSyntaxNode 处理
                     functionScope.addVariable(new NfVariableInfo(param.getName(), paramValue, FunRefInfo.class, true, funRef));
-                    // 同时注册到 NfContext 中，让 preProcessFunctionCalls 能够找到它
+                    // 同步维护函数引用索引；运行时按函数作用域中的绑定解析
                     context.addFunRef(param.getName(), funRef);
                 } else {
                     if (scriptName != null) {
                         throw new NfException("Line:{} ,脚本 '{}' 的函数 {} 参数 {} 期望 FunRefInfo 类型，实际是 {} , syntax: {}",
-                            line, scriptName, funDef.getFunctionName(), param.getName(), paramValue.getClass().getSimpleName(), syntaxNode);
+                            line, scriptName, funDef.getFunctionName(), param.getName(), describeValueType(paramValue), syntaxNode);
                     } else {
                         throw new NfException("Line:{} ,函数 {} 参数 {} 期望 FunRefInfo 类型，实际是 {} , syntax: {}",
-                            line, functionName, param.getName(), paramValue.getClass().getSimpleName(), syntaxNode);
+                            line, functionName, param.getName(), describeValueType(paramValue), syntaxNode);
                     }
                 }
             } else {
@@ -1058,6 +1214,9 @@ public class FunCallSyntaxNode extends LineSyntaxNode {
         } catch (NfReturnException e) {
             // 正常的函数返回，return语句已经将返回值存储到$__return__变量中
             // 这里捕获异常后继续获取返回值
+        } catch (NfBreakException e) {
+            // break 不能穿透函数边界；函数内自有循环会在循环节点内消费自己的 break
+            throw new NfException("Line:{} ,break 不能跨函数边界使用", syntaxNode.getLine());
         }
     }
 
@@ -1187,7 +1346,7 @@ public class FunCallSyntaxNode extends LineSyntaxNode {
         }
 
         // 3. 解析 Lambda 体为语法节点
-        List<SyntaxNode> lambdaBodyNodes = NfSynta.buildMainStatement(new ArrayList<>(lambdaBodyTokens));
+        List<SyntaxNode> lambdaBodyNodes = NfSynta.buildLambdaBody(new ArrayList<>(lambdaBodyTokens));
 
         // 4. 生成唯一的 Lambda 函数名
         String lambdaFuncName = generateLambdaFunctionName();

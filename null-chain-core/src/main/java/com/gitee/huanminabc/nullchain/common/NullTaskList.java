@@ -1,6 +1,7 @@
 package com.gitee.huanminabc.nullchain.common;
 
 import com.gitee.huanminabc.jcommon.multithreading.context.AsyncTaskContext;
+import com.gitee.huanminabc.jcommon.multithreading.context.AsyncTaskSnapshot;
 import com.gitee.huanminabc.jcommon.multithreading.executor.ThreadFactoryUtil;
 import com.gitee.huanminabc.nullchain.common.function.NullTaskFun;
 import lombok.Getter;
@@ -402,16 +403,22 @@ public class NullTaskList implements Serializable {
         }
         // 异步链的终结回调统一投递到线程池，避免结果先完成时回调落回调用线程，
         // 同时保证异步上下文装饰器对回调生效。
+        // 装饰器在 Future 完成时由线程池捕获当前线程上下文；若用户回调改写了完成线程的
+        // trace 等上下文，该值会污染终结回调。因此在提交时先捕获调用方上下文，回调执行时恢复。
+        AsyncTaskSnapshot contextSnapshot = AsyncTaskContext.capture();
         stage.whenCompleteAsync((node, error) -> {
-            if (error != null) {
-                handleTerminalFailure(unwrap(error), ex, true);
-                return;
-            }
-            try {
-                supplier.accept((NullNode<T>) node);
-            } catch (Throwable e) {
-                handleTerminalFailure(e, ex, true);
-            }
+            Runnable callback = contextSnapshot.wrap(() -> {
+                if (error != null) {
+                    handleTerminalFailure(unwrap(error), ex, true);
+                    return;
+                }
+                try {
+                    supplier.accept((NullNode<T>) node);
+                } catch (Throwable e) {
+                    handleTerminalFailure(e, ex, true);
+                }
+            });
+            callback.run();
         }, getCT(false));
     }
 

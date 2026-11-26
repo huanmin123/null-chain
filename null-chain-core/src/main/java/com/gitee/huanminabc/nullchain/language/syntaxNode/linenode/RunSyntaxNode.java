@@ -190,19 +190,15 @@ public class RunSyntaxNode extends LineSyntaxNode {
                     } else {//这种是常量
                         switch (token1.type) {
                             case STRING:
-                                String value1 = token1.value;
-                                //去掉前后的引号
-                                value1 = value1.substring(1, value1.length() - 1);
-                                // 如果包含占位符，进行替换
-                                if (value1.contains("{") && value1.contains("}")) {
-                                    value1 = EchoSyntaxNode.replaceTemplate(value1, context);
-                                }
+                                // 普通引号字符串按源码字面量求值一次
+                                String value1 = EchoSyntaxNode.replaceLiteralTemplate(
+                                    EchoSyntaxNode.unwrapStringToken(token1.value), context);
                                 params.add(value1);
                                 break;
                             case TEMPLATE_STRING:
                                 // 处理模板字符串，去除首尾的 ```，然后替换占位符
-                                String templateValue = (String) DataType.realType(TokenType.TEMPLATE_STRING, token1.value);
-                                templateValue = EchoSyntaxNode.replaceTemplate(templateValue, context);
+                                String templateValue = EchoSyntaxNode.replaceTemplate(
+                                    EchoSyntaxNode.unwrapTemplateToken(token1.value), context);
                                 params.add(templateValue);
                                 break;
                             case INTEGER:

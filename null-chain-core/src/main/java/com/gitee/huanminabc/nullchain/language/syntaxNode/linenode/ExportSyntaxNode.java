@@ -94,12 +94,16 @@ public class ExportSyntaxNode extends LineSyntaxNode {
         Object exportValue;
         Class<?> exportType;
         
-        // 检查是否是模板字符串（单个 TEMPLATE_STRING token）
-        if (tokens.size() == 1 && tokens.get(0).type == TokenType.TEMPLATE_STRING) {
+        // 单个普通字符串或模板字符串按源码字面量求值一次
+        if (tokens.size() == 1 && tokens.get(0).type == TokenType.STRING) {
             Token token = tokens.get(0);
-            // 去除首尾的 ```，并处理占位符
-            String templateValue = (String) DataType.realType(TokenType.TEMPLATE_STRING, token.value);
-            exportValue = EchoSyntaxNode.replaceTemplate(templateValue, context);
+            exportValue = EchoSyntaxNode.replaceLiteralTemplate(
+                EchoSyntaxNode.unwrapStringToken(token.value), context);
+            exportType = String.class;
+        } else if (tokens.size() == 1 && tokens.get(0).type == TokenType.TEMPLATE_STRING) {
+            Token token = tokens.get(0);
+            exportValue = EchoSyntaxNode.replaceTemplate(
+                EchoSyntaxNode.unwrapTemplateToken(token.value), context);
             exportType = String.class;
         }
         // 如果只有一个 IDENTIFIER token，优先作为变量名处理（向后兼容）
@@ -112,28 +116,20 @@ public class ExportSyntaxNode extends LineSyntaxNode {
                 exportType = variable.getType();
             } else {
                 // 变量不存在，尝试作为表达式计算
-                String expression = TokenUtil.mergeToken(tokens).toString();
+                String expression = EchoSyntaxNode.prepareExpression(tokens, context);
                 try {
                     exportValue = NfCalculator.arithmetic(expression, context);
                     exportType = exportValue != null ? exportValue.getClass() : null;
-                    // 如果计算结果是字符串且包含占位符，进行替换
-                    if (exportValue instanceof String && ((String) exportValue).contains("{") && ((String) exportValue).contains("}")) {
-                        exportValue = EchoSyntaxNode.replaceTemplate((String) exportValue, context);
-                    }
                 } catch (Exception e) {
                     throw new NfException(e, "Line:{} ,export 变量 {} 未定义,且表达式计算失败, syntax: {}", token.line, token.value, syntaxNode);
                 }
             }
         } else {
-            // 多个 tokens，作为表达式计算
-            String expression = TokenUtil.mergeToken(tokens).toString();
+            // 多个 tokens，作为表达式计算；字面量插值已在 prepareExpression 中完成
+            String expression = EchoSyntaxNode.prepareExpression(tokens, context);
             try {
                 exportValue = NfCalculator.arithmetic(expression, context);
                 exportType = exportValue != null ? exportValue.getClass() : null;
-                // 如果计算结果是字符串且包含占位符，进行替换
-                if (exportValue instanceof String && ((String) exportValue).contains("{") && ((String) exportValue).contains("}")) {
-                    exportValue = EchoSyntaxNode.replaceTemplate((String) exportValue, context);
-                }
             } catch (Exception e) {
                 throw new NfException(e, "Line:{} ,export 表达式计算错误: {} , syntax: {}", 
                         tokens.get(0).line, expression, syntaxNode);

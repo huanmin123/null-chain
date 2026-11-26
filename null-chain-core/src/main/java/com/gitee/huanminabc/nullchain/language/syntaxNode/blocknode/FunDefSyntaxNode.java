@@ -197,9 +197,18 @@ public class FunDefSyntaxNode extends BlockSyntaxNode {
             );
         }
 
-        // 解析时检查函数名重复
+        // 解析时检查函数名重复和定义位置
         ParseScopeTracker tracker = NfSynta.getCurrentTracker();
         if (tracker != null) {
+            if (!tracker.isAtScriptRoot()) {
+                throw new NfSyntaxException(
+                    functionNameToken.line,
+                    "函数定义位置错误",
+                    "fun 只能定义在脚本根层级，不能定义在块、函数或 Lambda 内部",
+                    TokenUtil.mergeToken(originalTokenList).toString(),
+                    "请将具名函数移到脚本顶层，或在块内使用 Lambda"
+                );
+            }
             String syntaxStr = TokenUtil.mergeToken(originalTokenList).toString();
             tracker.checkDuplicateFunction(functionName, functionNameToken.line, syntaxStr);
             tracker.addFunction(functionName, functionNameToken.line);
@@ -846,7 +855,7 @@ public class FunDefSyntaxNode extends BlockSyntaxNode {
         }
 
         // 创建 FunRefInfo 并注册为变量
-        FunRefInfo funRef = FunRefInfo.createFunRef(functionName, funDefInfo, funTypeInfo);
+        FunRefInfo funRef = FunRefInfo.createFunRef(functionName, funDefInfo, funTypeInfo, context);
 
         // 将函数引用添加到当前作用域，使其可以作为值在表达式中使用
         context.getCurrentScope().addVariable(new NfVariableInfo(

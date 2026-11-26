@@ -1,6 +1,7 @@
 package com.gitee.huanminabc.nullchain.language.syntaxNode.blocknode;
 
 import com.gitee.huanminabc.nullchain.common.NullConstants;
+import com.gitee.huanminabc.nullchain.language.NfBreakException;
 import com.gitee.huanminabc.nullchain.language.NfCalculator;
 import com.gitee.huanminabc.nullchain.language.NfException;
 import com.gitee.huanminabc.nullchain.language.NfSynta;
@@ -165,15 +166,7 @@ public class SwitchSyntaxNode extends BlockSyntaxNode {
             }
             SwitchSyntaxNode caseNode= (SwitchSyntaxNode) node;
             if (caseNode.getSwitchType()==SwitchType.DEFAULT){
-                //创建子作用域
-                NfContextScope childScope = context.createChildScope(context.getCurrentScopeId(), NfContextScopeType.SWITCH);
-                //执行else if代码块内部的语句
-                List<SyntaxNode> defaultChildList = caseNode.getChildSyntaxNodeList();
-                if (defaultChildList != null) {
-                    SyntaxNodeFactory.executeAll(defaultChildList, context);
-                }
-                //删除子作用域
-                context.removeScope(childScope.getScopeId());
+                executeCaseBranch(context, caseNode);
                 //执行完毕后跳出switch
                 break;
             }else{
@@ -188,20 +181,32 @@ public class SwitchSyntaxNode extends BlockSyntaxNode {
                     }
                     Object caseValueIf = DataType.realType(token.type, token.value);
                     if (isCaseMatched(switchValue, caseValueIf)) {
-                        //创建子作用域
-                        NfContextScope childScope = context.createChildScope(context.getCurrentScopeId(), NfContextScopeType.SWITCH);
-                        //执行else if代码块内部的语句
-                        List<SyntaxNode> caseChildList = caseNode.getChildSyntaxNodeList();
-                        if (caseChildList != null) {
-                            SyntaxNodeFactory.executeAll(caseChildList, context);
-                        }
-                        //删除子作用域
-                        context.removeScope(childScope.getScopeId());
+                        executeCaseBranch(context, caseNode);
                         //执行完毕后跳出switch
                         break back;
                     }
                 }
             }
+        }
+    }
+
+    /**
+     * 执行 case/default 分支，并在 return/break 信号下完成作用域清理。
+     */
+    private void executeCaseBranch(NfContext context, SwitchSyntaxNode caseNode) {
+        String parentScopeId = context.getCurrentScopeId();
+        NfContextScope childScope = context.createChildScope(parentScopeId, NfContextScopeType.SWITCH);
+        try {
+            List<SyntaxNode> childList = caseNode.getChildSyntaxNodeList();
+            if (childList != null) {
+                SyntaxNodeFactory.executeAll(childList, context);
+            }
+        } catch (NfBreakException e) {
+            // switch 不需要 break；case 内自有循环会在循环节点内消费自己的 break
+            throw new NfException("Line:{} ,switch 不需要 break，case 执行完会自动结束", caseNode.getLine());
+        } finally {
+            context.setCurrentScopeId(parentScopeId);
+            context.removeScope(childScope.getScopeId());
         }
     }
 
@@ -331,7 +336,7 @@ public class SwitchSyntaxNode extends BlockSyntaxNode {
         // case块创建新作用域
         ParseScopeTracker tracker = NfSynta.getCurrentTracker();
         if (tracker != null) {
-            tracker.enterScope(ParseScopeTracker.ScopeType.BLOCK); // 进入case块作用域
+            tracker.enterScope(ParseScopeTracker.ScopeType.SWITCH); // 进入case块作用域
         }
         try {
             List<SyntaxNode> syntaxNodes = NfSynta.buildMainStatement(caseBody, tracker);
@@ -377,7 +382,7 @@ public class SwitchSyntaxNode extends BlockSyntaxNode {
         // default块创建新作用域
         ParseScopeTracker tracker = NfSynta.getCurrentTracker();
         if (tracker != null) {
-            tracker.enterScope(ParseScopeTracker.ScopeType.BLOCK); // 进入default块作用域
+            tracker.enterScope(ParseScopeTracker.ScopeType.SWITCH); // 进入default块作用域
         }
         try {
             List<SyntaxNode> syntaxNodes = NfSynta.buildMainStatement(defaultTokens, tracker);

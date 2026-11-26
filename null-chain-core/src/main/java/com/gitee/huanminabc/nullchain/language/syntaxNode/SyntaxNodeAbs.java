@@ -139,39 +139,43 @@ public abstract class SyntaxNodeAbs {
         }
         String indentStr = indentBuilder.toString();
         sb.append(indentStr).append("{\n");
-        
+
         // type
-        sb.append(indentStr).append("  \"type\": \"").append(type != null ? type.name() : "UNKNOWN").append("\",\n");
-        
+        sb.append(indentStr).append("  \"type\": \"")
+            .append(type != null ? type.name() : "UNKNOWN").append("\"");
+
         // line
         if (line != null) {
-            sb.append(indentStr).append("  \"line\": ").append(line).append(",\n");
+            sb.append(",\n").append(indentStr).append("  \"line\": ").append(line);
         }
-        
+
         // structType
         if (structType != null) {
-            sb.append(indentStr).append("  \"structType\": \"").append(structType.name()).append("\",\n");
+            sb.append(",\n").append(indentStr).append("  \"structType\": \"")
+                .append(structType.name()).append("\"");
         }
-        
+
         // value
         if (value != null && !value.isEmpty()) {
-            sb.append(indentStr).append("  \"value\": [");
+            sb.append(",\n").append(indentStr).append("  \"value\": [");
             for (int i = 0; i < value.size(); i++) {
-                if (i > 0) sb.append(", ");
+                if (i > 0) {
+                    sb.append(", ");
+                }
                 Token token = value.get(i);
                 sb.append("{\"type\":\"").append(token.type.name())
-                  .append("\",\"value\":\"").append(escapeJson(token.value)).append("\"");
+                    .append("\",\"value\":\"").append(escapeJson(token.value)).append("\"");
                 if (token.line != null) {
                     sb.append(",\"line\":").append(token.line);
                 }
                 sb.append("}");
             }
-            sb.append("],\n");
+            sb.append("]");
         }
-        
+
         // children
         if (childSyntaxNodeList != null && !childSyntaxNodeList.isEmpty()) {
-            sb.append(indentStr).append("  \"children\": [\n");
+            sb.append(",\n").append(indentStr).append("  \"children\": [\n");
             for (int i = 0; i < childSyntaxNodeList.size(); i++) {
                 SyntaxNode child = childSyntaxNodeList.get(i);
                 if (child instanceof SyntaxNodeAbs) {
@@ -179,17 +183,18 @@ public abstract class SyntaxNodeAbs {
                     childAbs.toJsonString(sb, indent + 2);
                 } else {
                     sb.append(indentStr).append("    {\"type\":\"")
-                      .append(child.getType() != null ? child.getType().name() : "UNKNOWN").append("\"}");
+                        .append(child.getType() != null ? child.getType().name() : "UNKNOWN")
+                        .append("\"}");
                 }
                 if (i < childSyntaxNodeList.size() - 1) {
                     sb.append(",");
                 }
                 sb.append("\n");
             }
-            sb.append(indentStr).append("  ]\n");
+            sb.append(indentStr).append("  ]");
         }
-        
-        sb.append(indentStr).append("}");
+
+        sb.append("\n").append(indentStr).append("}");
     }
     
     /**

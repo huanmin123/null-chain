@@ -1,5 +1,6 @@
 package com.gitee.huanminabc.nullchain.language.utils;
 
+import com.gitee.huanminabc.nullchain.language.NfException;
 import com.gitee.huanminabc.nullchain.language.token.Token;
 import com.gitee.huanminabc.nullchain.language.token.TokenType;
 
@@ -14,6 +15,25 @@ import java.util.List;
  * @since 1.1.4
  */
 public class SyntaxNodeUtil {
+
+    /**
+     * 校验条件表达式结果必须是 Boolean。
+     *
+     * @param value 条件求值结果
+     * @param line 条件所在行
+     * @param condition 条件源码
+     * @return Boolean 值
+     * @throws NfException 结果不是 Boolean 时抛出，包含实际类型或 null
+     */
+    public static boolean requireBoolean(Object value, int line, String condition) {
+        if (value instanceof Boolean) {
+            return (Boolean) value;
+        }
+        String actualType = value == null ? "null" : value.getClass().getSimpleName();
+        throw new NfException("Line:{} ,条件表达式 {} 的结果必须是 Boolean，实际类型: {}",
+            line, condition, actualType);
+    }
+
 
     /**
      * 批量删除列表前缀中的token，避免多次 remove(0) 导致重复搬移。

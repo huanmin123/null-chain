@@ -33,7 +33,13 @@ public class ParseScopeTracker {
         GLOBAL,
         /** 函数作用域（函数定义内部） */
         FUNCTION,
-        /** 块级作用域（if/for/switch/while等） */
+        /** 条件块作用域（if/else） */
+        IF,
+        /** 循环作用域（for/while/do-while） */
+        LOOP,
+        /** switch 作用域 */
+        SWITCH,
+        /** 其他块级作用域（if/for/switch/while等） */
         BLOCK
     }
 
@@ -163,11 +169,76 @@ public class ParseScopeTracker {
                 return "全局作用域";
             case FUNCTION:
                 return "函数作用域";
+            case IF:
+                return "if块作用域";
+            case LOOP:
+                return "循环作用域";
+            case SWITCH:
+                return "switch块作用域";
             case BLOCK:
                 return "当前作用域";
             default:
                 return "上层作用域";
         }
+    }
+
+    /**
+     * 判断当前是否位于函数或 Lambda 函数体内。
+     *
+     * @return 位于函数边界内返回 true
+     */
+    public boolean isInFunction() {
+        for (int i = variableScopeStack.size() - 1; i >= 0; i--) {
+            if (variableScopeStack.get(i).type == ScopeType.FUNCTION) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * 判断当前是否位于脚本根层级（全局作用域，未进入任何块或函数）。
+     *
+     * @return 位于脚本根层级返回 true
+     */
+    public boolean isAtScriptRoot() {
+        return variableScopeStack.size() == 1
+            && variableScopeStack.peek().type == ScopeType.GLOBAL;
+    }
+
+    /**
+     * break 解析期的最近控制边界。
+     */
+    public enum BreakContext {
+        /** 最近的合法循环，break 可用 */
+        LOOP,
+        /** 最近的边界是 switch，switch 不需要 break */
+        SWITCH,
+        /** 最近的边界是函数或脚本根，没有可用循环 */
+        NONE
+    }
+
+    /**
+     * 从当前作用域向上查找 break 的最近控制边界。
+     *
+     * <p>函数边界会截断查找，避免 break 命中调用者的外层循环。</p>
+     *
+     * @return break 的最近控制边界
+     */
+    public BreakContext resolveBreakContext() {
+        for (int i = variableScopeStack.size() - 1; i >= 0; i--) {
+            ScopeType type = variableScopeStack.get(i).type;
+            if (type == ScopeType.LOOP) {
+                return BreakContext.LOOP;
+            }
+            if (type == ScopeType.SWITCH) {
+                return BreakContext.SWITCH;
+            }
+            if (type == ScopeType.FUNCTION || type == ScopeType.GLOBAL) {
+                return BreakContext.NONE;
+            }
+        }
+        return BreakContext.NONE;
     }
 
     /**

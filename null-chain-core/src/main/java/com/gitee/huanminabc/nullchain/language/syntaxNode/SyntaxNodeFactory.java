@@ -170,17 +170,19 @@ public class SyntaxNodeFactory {
             
             //记录执行开始时间
             long startTime = actualMonitor != null ? System.nanoTime() : 0;
-            
-            syntaxNode.run(context, syntaxNode);
+
+            try {
+                syntaxNode.run(context, syntaxNode);
+            } finally {
+                //无论正常返回还是 return/break 信号，都恢复节点执行前的作用域
+                context.setCurrentScopeId(currentScopeId);
+            }
             
             //记录执行时间
             if (actualMonitor != null) {
                 long duration = System.nanoTime() - startTime;
                 actualMonitor.recordNodeExecution(syntaxNode.getType().name(), duration);
             }
-            
-            //恢复当前的作用域id
-            context.setCurrentScopeId(currentScopeId);
             
             //检查超时（在执行节点后检查）
             context.checkTimeout();

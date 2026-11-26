@@ -324,8 +324,8 @@ public class ScopeCheckTest {
     }
 
     /**
-     * 测试：嵌套函数的变量不互相干扰
-     * 预期：应该正常工作
+     * 测试：函数体内不允许定义具名函数
+     * 预期：解析期拒绝，提示将函数移到顶层或使用 Lambda
      */
     @Test
     public void testNestedFunctionVariables() {
@@ -342,11 +342,10 @@ public class ScopeCheckTest {
                        "export result";
 
         Map<String, Object> context = new HashMap<>();
-        Object result = NfMain.run(script, log, context);
+        Exception exception = assertThrows(Exception.class, () -> NfMain.run(script, log, context));
 
-        assertNotNull(result);
-        assertEquals(300, result); // 100 + 200
-        log.info("嵌套函数变量测试通过，结果: {}", result);
+        assertTrue(exception.getMessage().contains("只能定义在脚本根层级"), exception.getMessage());
+        log.info("嵌套函数静态拒绝测试通过，错误: {}", exception.getMessage());
     }
 
     /**

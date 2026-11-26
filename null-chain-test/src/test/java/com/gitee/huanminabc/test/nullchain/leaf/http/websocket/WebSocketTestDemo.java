@@ -15,16 +15,13 @@ import static org.junit.jupiter.api.Assertions.*;
 /**
  * WebSocket 测试Demo
  * 
- * <p>使用本地WebSocket服务器进行测试，运行前需要启动测试服务器：</p>
- * <pre>
- * cd null-chain-test/src/test/resources
- * node websocket-server.js
- * </pre>
+ * <p>使用进程内本地WebSocket服务器进行测试，服务由测试基类在随机本地端口自动启动，
+ * 不需要外部进程或网络。</p>
  * 
  * <p>测试端点：</p>
  * <ul>
- *   <li>ws://localhost:3001/ws - 基础WebSocket连接</li>
- *   <li>ws://localhost:3001/ws - 支持echo消息</li>
+ *   <li>/ws - 基础WebSocket连接</li>
+ *   <li>/ws - 支持echo消息</li>
  * </ul>
  * 
  * @author huanmin
