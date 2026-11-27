@@ -676,12 +676,12 @@ public class SSEResponseStrategy implements ResponseStrategy {
                     }
                     listener.onOpen();
                     listener.onNonSseResponse(responseBody, contentType);
-                    // 非SSE响应处理完成，更新状态为CLOSED
+                    // 非SSE响应处理完成，先进入终态再回调，保证 onComplete 中看到 CLOSED
                     controller.setConnectionState(SSEConnectionState.CLOSING);
                     notifyStateChanged(listener, controller, SSEConnectionState.CONNECTED, SSEConnectionState.CLOSING);
-                    listener.onComplete();
                     controller.setConnectionState(SSEConnectionState.CLOSED);
                     notifyStateChanged(listener, controller, SSEConnectionState.CLOSING, SSEConnectionState.CLOSED);
+                    listener.onComplete();
                 } catch (Exception e) {
                     // 监听器回调异常不应该触发重试
                     log.error("[SSE请求] 监听器回调异常", e);
@@ -832,7 +832,6 @@ public class SSEResponseStrategy implements ResponseStrategy {
                     }
                     
                     if (terminate) {
-                        listener.onComplete();
                         finished = true;
                         break;
                     }
@@ -913,19 +912,19 @@ public class SSEResponseStrategy implements ResponseStrategy {
                 controller.setConnectionState(SSEConnectionState.CLOSED);
                 notifyStateChanged(listener, controller, SSEConnectionState.CLOSING, SSEConnectionState.CLOSED);
             } else if (finished) {
-                // 通过 shouldTerminate 正常结束，onComplete 已经在 shouldTerminate 返回 true 时调用过了
-                // 只需要更新状态为 CLOSED
+                // 通过 shouldTerminate 正常结束：先进入终态，再调用 onComplete
                 controller.setConnectionState(SSEConnectionState.CLOSING);
                 notifyStateChanged(listener, controller, currentState, SSEConnectionState.CLOSING);
                 controller.setConnectionState(SSEConnectionState.CLOSED);
                 notifyStateChanged(listener, controller, SSEConnectionState.CLOSING, SSEConnectionState.CLOSED);
-            } else {
-                // 流正常结束（服务器关闭连接），调用 onComplete
-                controller.setConnectionState(SSEConnectionState.CLOSING);
-                notifyStateChanged(listener, controller, currentState, SSEConnectionState.CLOSING);
                 listener.onComplete();
+            } else {
+                // 流正常结束（服务器关闭连接），先进入终态，再调用 onComplete
+                controller.setConnectionState(SSEConnectionState.CLOSING);
+                notifyStateChanged(listener, controller, currentState, SSEConnectionState.CLOSING);
                 controller.setConnectionState(SSEConnectionState.CLOSED);
                 notifyStateChanged(listener, controller, SSEConnectionState.CLOSING, SSEConnectionState.CLOSED);
+                listener.onComplete();
             }
         } catch (IOException e) {
             // 网络异常，可能是连接断开，尝试自动重连
