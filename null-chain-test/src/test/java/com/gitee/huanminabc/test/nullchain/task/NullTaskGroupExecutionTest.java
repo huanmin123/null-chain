@@ -1,5 +1,6 @@
 package com.gitee.huanminabc.test.nullchain.task;
 
+import com.gitee.huanminabc.jcommon.multithreading.executor.ExecutorProviders;
 import com.gitee.huanminabc.jcommon.multithreading.executor.ThreadFactoryUtil;
 import com.gitee.huanminabc.nullchain.Null;
 import com.gitee.huanminabc.nullchain.common.NullChainException;
@@ -8,6 +9,7 @@ import com.gitee.huanminabc.nullchain.common.NullGroupTask;
 import com.gitee.huanminabc.nullchain.core.NullChain;
 import com.gitee.huanminabc.nullchain.task.NullTask;
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
@@ -144,7 +146,9 @@ public class NullTaskGroupExecutionTest {
     }
 
     @Test
-    public void javaGroupShouldReportRejectionWhenPoolIsClosed() {
+    public void javaGroupShouldRecreatePoolAfterCallerClosesIt() {
+        Assumptions.assumeFalse(ExecutorProviders.isVirtualThreadProviderActive(),
+                "平台线程池重建语义在虚拟线程 provider 下不适用");
         ThreadPoolExecutor executor = ThreadFactoryUtil.addExecutor(poolName, 1, 1, 8);
         executor.shutdown();
 
@@ -152,18 +156,19 @@ public class NullTaskGroupExecutionTest {
                 NullGroupTask.task(EchoTask.class.getName(), "a"),
                 NullGroupTask.task(SecondEchoTask.class.getName(), "b"));
 
-        NullChainException error = assertThrows(NullChainException.class,
-                () -> Null.of("v").task(group, poolName).get());
+        @SuppressWarnings("unchecked")
+        Map<String, Object> result = (Map<String, Object>) Null.of("v").task(group, poolName).get();
 
-        assertTrue(error.getMessage().contains(EchoTask.class.getName()), error.getMessage());
-        assertTrue(error.getCause() instanceof java.util.concurrent.RejectedExecutionException,
-                String.valueOf(error.getCause()));
-        assertEquals(0, ECHO_CALLS.get());
-        assertEquals(0, SECOND_CALLS.get());
+        assertEquals("v:a", result.get(EchoTask.class.getName()));
+        assertEquals("v:b", result.get(SecondEchoTask.class.getName()));
+        assertEquals(1, ECHO_CALLS.get());
+        assertEquals(1, SECOND_CALLS.get());
     }
 
     @Test
     public void javaGroupShouldNotBlockSingleThreadPoolWithItself() throws Exception {
+        Assumptions.assumeFalse(ExecutorProviders.isVirtualThreadProviderActive(),
+                "单线程池自阻塞语义在虚拟线程 provider 下不适用");
         ThreadFactoryUtil.addExecutor(poolName, 1, 1, 8);
         NullGroupTask group = NullGroupTask.buildGroup(
                 NullGroupTask.task(ThreadNameTask.class.getName(), "a"),
@@ -185,6 +190,8 @@ public class NullTaskGroupExecutionTest {
 
     @Test
     public void javaGroupShouldRunChildrenOnSpecifiedDifferentPool() throws Exception {
+        Assumptions.assumeFalse(ExecutorProviders.isVirtualThreadProviderActive(),
+                "指定平台线程池语义在虚拟线程 provider 下不适用");
         String chainPool = poolName + "-chain";
         String groupPool = poolName + "-group";
         try {
@@ -214,6 +221,8 @@ public class NullTaskGroupExecutionTest {
 
     @Test
     public void javaGroupWaitShouldRestoreInterruptAndCancelChildren() throws Exception {
+        Assumptions.assumeFalse(ExecutorProviders.isVirtualThreadProviderActive(),
+                "平台线程池中断/取消语义在虚拟线程 provider 下不适用");
         ThreadFactoryUtil.addExecutor(poolName, 2, 2, 8);
         NullGroupTask group = NullGroupTask.buildGroup(
                 NullGroupTask.task(BlockingTask.class.getName()));
@@ -293,6 +302,8 @@ public class NullTaskGroupExecutionTest {
 
     @Test
     public void nfGroupShouldNotBlockSingleThreadPoolWithItself() throws Exception {
+        Assumptions.assumeFalse(ExecutorProviders.isVirtualThreadProviderActive(),
+                "单线程池自阻塞语义在虚拟线程 provider 下不适用");
         ThreadFactoryUtil.addExecutor(poolName, 1, 1, 8);
         NullGroupNfTask group = NullGroupNfTask.buildGroup(
                 NullGroupNfTask.task("export $preValue + \"_1\""),

@@ -2,6 +2,8 @@ package com.gitee.huanminabc.nullchain.leaf.http.strategy.response;
 
 import com.gitee.huanminabc.jcommon.multithreading.context.AsyncTaskContext;
 import com.gitee.huanminabc.jcommon.multithreading.context.AsyncTaskSnapshot;
+import com.gitee.huanminabc.jcommon.multithreading.executor.ExecutorProviders;
+import com.gitee.huanminabc.jcommon.multithreading.executor.ThreadFactoryUtil;
 import com.gitee.huanminabc.nullchain.enums.OkHttpResponseEnum;
 import com.gitee.huanminabc.nullchain.leaf.http.sse.DataDecoder;
 import com.gitee.huanminabc.nullchain.leaf.http.sse.EventMessage;
@@ -81,6 +83,10 @@ public class SSEResponseStrategy implements ResponseStrategy {
      * @return 线程池
      */
     private static ExecutorService createSharedExecutor() {
+        if (ExecutorProviders.isVirtualThreadProviderActive()) {
+            // SSE 读取是长阻塞调用，使用虚拟线程避免占满平台线程池。
+            return ThreadFactoryUtil.getExecutorService("SSE-Request");
+        }
         return Executors.newCachedThreadPool(new ThreadFactory() {
             private final AtomicInteger threadNumber = new AtomicInteger(1);
             @Override

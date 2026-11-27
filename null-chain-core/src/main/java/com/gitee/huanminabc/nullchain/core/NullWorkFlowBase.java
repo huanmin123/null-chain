@@ -24,9 +24,9 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.concurrent.CancellationException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
 import java.util.concurrent.RejectedExecutionException;
-import java.util.concurrent.ThreadPoolExecutor;
 
 /**
  * Null工作流基础实现类
@@ -277,7 +277,7 @@ public class NullWorkFlowBase<T> extends NullFinalityBase<T> implements NullWork
                         .append("任务组存在重复任务名: ").append(nullTaskInfo.getTaskName()).toString());
             }
         }
-        ThreadPoolExecutor executor = ThreadFactoryUtil.getExecutor(threadFactoryName);
+        ExecutorService executor = ThreadFactoryUtil.getExecutorService(threadFactoryName);
         if (executor == null) {
             throw new NullChainException(linkLog.append(TASK_Q)
                     .append("任务组线程池不存在: ").append(threadFactoryName).toString());
@@ -349,7 +349,7 @@ public class NullWorkFlowBase<T> extends NullFinalityBase<T> implements NullWork
                         .append("任务组存在重复任务键: ").append(nullTaskInfo.getKey()).toString());
             }
         }
-        ThreadPoolExecutor executor = ThreadFactoryUtil.getExecutor(threadFactoryName);
+        ExecutorService executor = ThreadFactoryUtil.getExecutorService(threadFactoryName);
         if (executor == null) {
             throw new NullChainException(linkLog.append(NFTASKS_Q)
                     .append("任务组线程池不存在: ").append(threadFactoryName).toString());
@@ -488,8 +488,8 @@ public class NullWorkFlowBase<T> extends NullFinalityBase<T> implements NullWork
 
 
     private Object __nfTask__(Object preValue,String nfContext, String threadFactoryName, Logger logger, Object[] params) {
-        //校验线程池是否存在
-        ThreadFactoryUtil.addExecutor(threadFactoryName);
+        //校验线程池是否存在；平台线程下保持显式池不参与存活回收的语义。
+        ThreadFactoryUtil.addExecutorService(threadFactoryName);
         Map<String, Object> mainSystemContext = new HashMap<>();
         // 使用 $ 前缀标识系统变量，避免与用户定义的变量名冲突
         mainSystemContext.put("$threadFactoryName", threadFactoryName);

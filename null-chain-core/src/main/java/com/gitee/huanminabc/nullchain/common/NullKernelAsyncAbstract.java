@@ -65,7 +65,7 @@ public class NullKernelAsyncAbstract<T> extends NullKernelAbstract implements Nu
             @Override
             public NullTaskList.NullNode nodeTask(Object value) throws RuntimeException {
                 if (StringUtil.isNotEmpty(threadFactoryName)) {
-                    ThreadFactoryUtil.addExecutor(threadFactoryName);
+                    ThreadFactoryUtil.addExecutorService(threadFactoryName);
                     taskList.setCurrentThreadFactoryName(threadFactoryName);
                 }
                 linkLog.append(ASYNC_ARROW);

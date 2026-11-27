@@ -2,6 +2,8 @@ package com.gitee.huanminabc.nullchain.leaf.http.sse;
 
 import com.gitee.huanminabc.jcommon.multithreading.context.AsyncTaskContext;
 import com.gitee.huanminabc.jcommon.multithreading.context.AsyncTaskSnapshot;
+import com.gitee.huanminabc.jcommon.multithreading.executor.ExecutorProviders;
+import com.gitee.huanminabc.jcommon.multithreading.executor.ThreadFactoryUtil;
 import lombok.Getter;
 import lombok.Setter;
 import lombok.extern.slf4j.Slf4j;
@@ -125,6 +127,10 @@ public class SSEController {
      * @return 线程池
      */
     private static ExecutorService createSharedExecutor() {
+        if (ExecutorProviders.isVirtualThreadProviderActive()) {
+            // 重连任务通常阻塞在连接/读取；虚拟线程按任务创建，不保留有界队列。
+            return ThreadFactoryUtil.getExecutorService("SSE-Reconnect");
+        }
         return Executors.newCachedThreadPool(new ThreadFactory() {
             private final AtomicInteger threadNumber = new AtomicInteger(1);
             @Override

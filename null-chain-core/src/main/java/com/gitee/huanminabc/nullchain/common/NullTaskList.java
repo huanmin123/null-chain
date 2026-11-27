@@ -212,7 +212,7 @@ public class NullTaskList implements Serializable {
         if (forkJoinPool && ThreadFactoryUtil.DEFAULT_THREAD_FACTORY_NAME.equals(currentThreadFactoryName)) {
             return CONTEXT_AWARE_COMMON_POOL;
         }
-        return ThreadFactoryUtil.getExecutor(currentThreadFactoryName);
+        return ThreadFactoryUtil.getExecutorService(currentThreadFactoryName);
     }
 
     /**

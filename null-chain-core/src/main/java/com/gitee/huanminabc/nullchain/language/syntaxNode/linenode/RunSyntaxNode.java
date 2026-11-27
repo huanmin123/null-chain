@@ -31,8 +31,8 @@ import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Future;
-import java.util.concurrent.ThreadPoolExecutor;
 
 /*
   运行任务表达式: run test1( a,b )
@@ -235,7 +235,7 @@ public class RunSyntaxNode extends LineSyntaxNode {
             //获取线程池名称（使用 $ 前缀的系统变量）
             NfVariableInfo threadFactory = mainScope.getVariable("$threadFactoryName");
             String threadFactoryName = (String) threadFactory.getValue();
-            ThreadPoolExecutor executor = ThreadFactoryUtil.getExecutor(threadFactoryName);
+            ExecutorService executor = ThreadFactoryUtil.getExecutorService(threadFactoryName);
             List<Future<?>> futures = new ArrayList<>();
             for (NullNode<String, List<Object>> nullNode : nullNodes) {
                 String taskName = nullNode.getKey();

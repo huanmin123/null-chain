@@ -25,7 +25,6 @@
         <dependency>
             <groupId>io.netty</groupId>
             <artifactId>netty-codec-http</artifactId>
-            <version>4.1.70.Final</version>
             <scope>test</scope>
         </dependency>
 
@@ -59,5 +58,19 @@
             </plugin>
         </plugins>
     </build>
+
+    <profiles>
+        <profile>
+            <id>jdk21-virtual</id>
+            <dependencies>
+                <dependency>
+                    <groupId>com.gitee.huanminabc</groupId>
+                    <artifactId>jcommon-jdk21</artifactId>
+                    <version>${jcommon-version}</version>
+                    <scope>test</scope>
+                </dependency>
+            </dependencies>
+        </profile>
+    </profiles>
 
 </project>
