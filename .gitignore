@@ -15,3 +15,7 @@ target/
 *.log
 /null-chain-test/src/test/resources/node_modules/
 /null-chain-test/src/test/resources/package-lock.json
+
+# Local editor / agent configs
+.claude/
+.vscode/
