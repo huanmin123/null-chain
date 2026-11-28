@@ -75,6 +75,7 @@ public class Null extends NullUtil {
     public static <T> NullChain<T> empty() {
         NullTaskList nullTaskList = newTaskList();
         StringBuilder linkLog = newLinkLog();
+        linkLog.append(EMPTY_Q);
         // 空链也必须有一个空节点作为起点；否则终结回调会拿到 null 链节点，
         // 且后续 map 会把 null 当作业务输入执行。
         nullTaskList.add((__) -> NullBuild.empty());

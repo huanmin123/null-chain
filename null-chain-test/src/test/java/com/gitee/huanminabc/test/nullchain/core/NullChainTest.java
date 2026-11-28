@@ -52,6 +52,13 @@ public class NullChainTest {
     }
 
     @Test
+    public void testEmptyChainGetMessage() {
+        NullChain<String> chain = Null.empty();
+        NullChainException exception = assertThrows(NullChainException.class, chain::get);
+        assertTrue(exception.getMessage().contains("Null.empty?"), exception.getMessage());
+    }
+
+    @Test
     public void testOfWithValue() {
         NullChain<String> chain = Null.of("test");
         assertFalse(chain.is());

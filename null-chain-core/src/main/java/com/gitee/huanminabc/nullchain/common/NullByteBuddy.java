@@ -51,7 +51,7 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 
 public class NullByteBuddy {
-    public static final String EMPTY_MEMBER_NAME = "$NULL_MEMBER_EMPTY$"; //空成员变量名
+    public static final String EMPTY_MEMBER_NAME = NullEmptyMember.EMPTY_MEMBER_NAME; //空成员变量名
     //用于缓存空对象
     private static final Map<Class<?>, Object> emptyMemberMap = new ConcurrentHashMap<>();
 
@@ -90,13 +90,7 @@ public class NullByteBuddy {
 
     //反射获取成员变量的值,如果不存在返回false
     public static boolean getEmptyMember(NullCheck obj) {
-        try {
-            Field declaredField = obj.getClass().getDeclaredField(EMPTY_MEMBER_NAME);
-            declaredField.setAccessible(true);
-            return declaredField.getBoolean(obj);
-        } catch (NoSuchFieldException | IllegalAccessException e) {
-            return false;
-        }
+        return NullEmptyMember.getEmptyMember(obj);
     }
 
     private static class NotNULLExtMatcher<T extends DeclaredByType> extends ElementMatcher.Junction.AbstractBase<T> {

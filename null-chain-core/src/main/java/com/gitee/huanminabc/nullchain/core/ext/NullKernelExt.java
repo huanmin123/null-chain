@@ -42,7 +42,7 @@ public interface NullKernelExt<T>  extends NullKernel<T>, NullCheck {
      * 尽量使用is()方法,此方法用于内部判断是否为空,如果外部调用了也没关系
      */
     default boolean isEmpty() {
-        return NullByteBuddy.getEmptyMember(this);
+        return NullEmptyMember.getEmptyMember(this);
     }
 
     default NullChain<T> toNULL() {

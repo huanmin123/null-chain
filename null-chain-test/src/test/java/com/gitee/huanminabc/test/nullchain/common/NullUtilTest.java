@@ -1,7 +1,9 @@
 package com.gitee.huanminabc.test.nullchain.common;
 
 import com.gitee.huanminabc.nullchain.Null;
+import com.gitee.huanminabc.nullchain.common.NullByteBuddy;
 import com.gitee.huanminabc.nullchain.common.NullChainException;
+import com.gitee.huanminabc.test.nullchain.entity.UserExtEntity;
 import org.junit.jupiter.api.Test;
 
 import java.util.*;
@@ -314,8 +316,20 @@ public class NullUtilTest {
         });
     }
 
-    // ========== orEmpty() 方法测试 ==========
-    // 注意：orEmpty和createEmpty方法要求类型必须实现NullCheck接口
-    // UserEntity不实现NullCheck接口，所以这些测试暂时跳过
+    // ========== orEmpty() / createEmpty() 方法测试 ==========
+
+    @Test
+    public void testCreateEmptyAndEmptyMember() {
+        UserExtEntity empty = Null.createEmpty(UserExtEntity.class);
+        assertTrue(NullByteBuddy.getEmptyMember(empty));
+        assertTrue(empty.isEmpty());
+
+        UserExtEntity normal = new UserExtEntity();
+        assertFalse(NullByteBuddy.getEmptyMember(normal));
+        assertFalse(normal.isEmpty());
+
+        UserExtEntity orEmpty = Null.orEmpty(null, UserExtEntity.class);
+        assertTrue(orEmpty.isEmpty());
+    }
 }
 

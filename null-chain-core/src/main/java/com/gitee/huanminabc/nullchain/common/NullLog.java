@@ -34,6 +34,7 @@ public final class NullLog {
 
     public static final String OF_Q = " Null.of?";
     public static final String OF_ARROW = " Null.of->";
+    public static final String EMPTY_Q = " Null.empty?";
 
     public static final String OF_STREAM_ARROW = " Null.ofStream->";
     public static final String OF_STREAM_UNSUPPORTED_SOURCE = "ofStream? Unsupported source type";

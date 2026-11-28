@@ -7,7 +7,7 @@
     <parent>
         <groupId>com.gitee.huanminabc</groupId>
         <artifactId>null-chain</artifactId>
-        <version>2.0.1-RELEASE</version>
+        <version>2.1.0-RELEASE</version>
         <relativePath>../pom.xml</relativePath>
     </parent>
     <artifactId>null-chain-test</artifactId>
@@ -21,6 +21,42 @@
         <dependency>
             <groupId>com.gitee.huanminabc</groupId>
             <artifactId>null-chain-work</artifactId>
+        </dependency>
+        <dependency>
+            <groupId>com.gitee.huanminabc</groupId>
+            <artifactId>null-chain-core</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <!-- core 的扩展依赖在 core 中为 optional；测试模块显式声明全部所需依赖，避免依赖偶然传递 -->
+        <dependency>
+            <groupId>com.alibaba.fastjson2</groupId>
+            <artifactId>fastjson2</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.squareup.okhttp3</groupId>
+            <artifactId>okhttp</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>org.apache.commons</groupId>
+            <artifactId>commons-jexl3</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.github.ben-manes.caffeine</groupId>
+            <artifactId>caffeine</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>net.bytebuddy</groupId>
+            <artifactId>byte-buddy</artifactId>
+            <scope>test</scope>
+        </dependency>
+        <dependency>
+            <groupId>com.fasterxml.jackson.core</groupId>
+            <artifactId>jackson-annotations</artifactId>
+            <scope>test</scope>
         </dependency>
         <dependency>
             <groupId>io.netty</groupId>
@@ -54,6 +90,14 @@
                 <version>2.8.2</version>
                 <configuration>
                     <skip>true</skip>
+                </configuration>
+            </plugin>
+            <!-- central-publishing-maven-plugin 绕过 maven-deploy-plugin，单独关闭 Central 发布 -->
+            <plugin>
+                <groupId>org.sonatype.central</groupId>
+                <artifactId>central-publishing-maven-plugin</artifactId>
+                <configuration>
+                    <skipPublishing>true</skipPublishing>
                 </configuration>
             </plugin>
         </plugins>
