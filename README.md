@@ -23,17 +23,17 @@
 <dependency>
     <groupId>com.gitee.huanminabc</groupId>
     <artifactId>null-chain-core</artifactId>
-    <version>2.0.1-RELEASE</version>
+    <version>2.1.0-RELEASE</version>
 </dependency>
 ```
 
 ### Gradle
 
 ```groovy
-implementation 'com.gitee.huanminabc:null-chain-core:2.0.1-RELEASE'
+implementation 'com.gitee.huanminabc:null-chain-core:2.1.0-RELEASE'
 ```
 
-> 只使用核心判空链时，以上依赖即可。`2.0.1` 仍会通过 `core` 传递扩展依赖；从下一版本（2.1.0）起，HTTP/SSE/WebSocket 需要额外添加 OkHttp，NF 需要 JEXL3 + Caffeine，`createEmpty/orEmpty` 需要 ByteBuddy。详见[可选依赖](https://gitee.com/huanminabc/jparent/blob/master/docs/null-chain/operations/可选依赖.md)。
+> 只使用核心判空链时，以上依赖即可。`2.1.0` 起，HTTP/SSE/WebSocket 需要额外添加 OkHttp，NF 需要 JEXL3 + Caffeine，`createEmpty/orEmpty` 需要 ByteBuddy；这些依赖已改为 optional。2.0.1 及更早版本仍会把它们作为 compile 依赖传递。详见[可选依赖](https://gitee.com/huanminabc/jparent/blob/master/docs/null-chain/operations/可选依赖.md)。
 
 ### 一条链完成多级判空
 
@@ -122,14 +122,14 @@ List<String> names = Null.ofStream(users)
 
 | 模块 | 说明 |
 | --- | --- |
-| `null-chain-core` | 链式判空、`NullCheck`、`NullStream`、类型转换、日期、计算；当前 2.0.1 还聚合了 JSON、HTTP、任务和 NF 脚本等扩展 |
+| `null-chain-core` | 链式判空、`NullCheck`、`NullStream`、类型转换、日期、计算；JSON、HTTP、任务和 NF 脚本等扩展仍在 core 中，扩展依赖从 2.1.0 起为 optional |
 | `null-chain-work` | 文件、哈希、Base64、序列化等工具与任务 |
 | `null-chain-boot-starter` | Spring Boot 2 / Spring 5.3 自动注册 `@NullLabel` 工具和任务 |
 | `null-chain-boot-starter-spring6` | Spring 6 / Boot 3 自动配置，与上者互斥，不能同时引入 |
 | `null-chain-boot-dubbo` | Dubbo 参数判空 Filter |
 | `null-chain-test` | 测试与示例，不作为运行时依赖；2.1.0 起不再发布到 Maven Central |
 
-> 当前 2.0.1 的 `null-chain-core` 仍聚合了 JSON、HTTP、任务和 NF 脚本等扩展；下一版本（2.1.0）起 OkHttp、JEXL、Caffeine、ByteBuddy 改为 optional，只使用判空 API 的项目不会再被动引入。独立拆模块放在后续 2.x。
+> 2.1.0 的 `null-chain-core` 仍聚合了 JSON、HTTP、任务和 NF 脚本等扩展，但 OkHttp、JEXL、Caffeine、ByteBuddy 已改为 optional，只使用判空 API 的项目不会再被动引入。独立拆模块放在后续 2.x。
 
 ## 兼容性
 
@@ -138,7 +138,7 @@ List<String> names = Null.ofStream(users)
 | JDK | 8 基线；8/17/21/25 已验证构建与定向测试，其余版本未承诺官方支持 |
 | Spring | Spring 5.3 使用 `null-chain-boot-starter`；Spring 6 / Boot 3 使用 `null-chain-boot-starter-spring6`，两条线互斥 |
 | 虚拟线程 | JDK 21+ 可选引入 `jcommon-jdk21`；任务组和 SSE 自动切换到虚拟线程 |
-| 当前发布版本 | `2.0.1-RELEASE`（2026-11-28）；源码版本 `2.1.0-RELEASE` 待发布 |
+| 当前版本 | `2.1.0-RELEASE`（2026-11-28） |
 
 ## 文档
 
@@ -154,9 +154,9 @@ List<String> names = Null.ofStream(users)
 
 ## 项目状态
 
-- 当前发布版本：`2.0.1-RELEASE`；源码版本：`2.1.0-RELEASE`（待发布）
+- 当前版本：`2.1.0-RELEASE`（2026-11-28 发布）
 - 构建矩阵：JDK 8/17/21/25
-- 后续计划：2.1.0 可选依赖收窄（HTTP/NF/createEmpty 按需引入）、后续 2.x 评估模块拆分、补充英文文档和更多可运行示例
+- 后续计划：后续 2.x 评估模块拆分、补充英文文档和更多可运行示例
 - 问题反馈：<https://gitee.com/huanminabc/null-chain/issues>
 
 如果它解决了你的问题，欢迎在 Gitee 点 Star 或提 Issue。
@@ -172,6 +172,6 @@ String city = Null.of(user)
         .orElse("unknown");
 ```
 
-- Maven: `com.gitee.huanminabc:null-chain-core:2.0.1-RELEASE`
+- Maven: `com.gitee.huanminabc:null-chain-core:2.1.0-RELEASE`
 - Documentation (Chinese): <https://gitee.com/huanminabc/jparent/blob/master/docs/null-chain/README.md>
 - License: Apache-2.0
