@@ -21,6 +21,36 @@ public final class NullEmptyMember {
      */
     public static final String EMPTY_MEMBER_NAME = "$NULL_MEMBER_EMPTY$";
 
+    /**
+     * 字段查找结果。普通 NullExt 对象没有空对象标记字段，用 ABSENT 缓存“没有字段”这一结论，
+     * 避免每次 isEmpty 都触发一次 NoSuchFieldException。
+     */
+    private static final class FieldHolder {
+        private static final FieldHolder ABSENT = new FieldHolder(null);
+        private final Field field;
+
+        private FieldHolder(Field field) {
+            this.field = field;
+        }
+    }
+
+    /**
+     * 按运行时类型缓存空对象标记字段。ClassValue 会随类卸载释放条目，不会反向持有类加载器。
+     * 缓存“存在字段”和“确定没有字段”两种结论；setAccessible 失败仍按原样抛出，不写入缓存。
+     */
+    private static final ClassValue<FieldHolder> EMPTY_MEMBER_FIELDS = new ClassValue<FieldHolder>() {
+        @Override
+        protected FieldHolder computeValue(Class<?> type) {
+            try {
+                Field field = type.getDeclaredField(EMPTY_MEMBER_NAME);
+                field.setAccessible(true);
+                return new FieldHolder(field);
+            } catch (NoSuchFieldException e) {
+                return FieldHolder.ABSENT;
+            }
+        }
+    };
+
     private NullEmptyMember() {
     }
 
@@ -31,11 +61,13 @@ public final class NullEmptyMember {
      * @return 是否为空对象代理
      */
     public static boolean getEmptyMember(NullCheck obj) {
+        Field field = EMPTY_MEMBER_FIELDS.get(obj.getClass()).field;
+        if (field == null) {
+            return false;
+        }
         try {
-            Field declaredField = obj.getClass().getDeclaredField(EMPTY_MEMBER_NAME);
-            declaredField.setAccessible(true);
-            return declaredField.getBoolean(obj);
-        } catch (NoSuchFieldException | IllegalAccessException e) {
+            return field.getBoolean(obj);
+        } catch (IllegalAccessException e) {
             return false;
         }
     }

@@ -126,7 +126,13 @@ public class NullTaskList implements Serializable {
     private transient NullCollect collect;
 
     /**
-     * 任务队列，存储当前分支新增的任务
+     * 单任务快路径。普通链每个节点通常只有一个任务，此时不创建 LinkedList；
+     * 出现第二个任务后再迁移到 tasks。
+     */
+    private transient NullTaskFunAbs singleTask;
+
+    /**
+     * 任务队列，存储当前分支新增的任务；仅在任务超过一个时创建。
      */
     private transient LinkedList<NullTaskFunAbs> tasks;
 
@@ -173,7 +179,14 @@ public class NullTaskList implements Serializable {
     private transient volatile boolean asyncExecution;
 
     /**
+     * 已执行任务产生的第一个非空中间值。只有一个历史值时直接保存在字段中，
+     * 避免为每个普通链节点创建 ArrayList；出现第二个值后再迁移到 history。
+     */
+    private transient Object firstHistory;
+
+    /**
      * 已执行任务产生的非空中间值，用于 collect 查询历史节点，不重放任务。
+     * 仅在历史值超过一个时创建，首个值保存在 firstHistory。
      */
     private transient List<Object> history;
 
@@ -218,11 +231,11 @@ public class NullTaskList implements Serializable {
     /**
      * 创建一个新的任务列表
      *
-     * <p>初始化任务队列为空列表。</p>
+     * <p>任务和 collect 历史都延迟创建：首个任务保存在 singleTask，
+     * 首个历史值保存在 firstHistory，避免空节点分配无用集合。</p>
      */
     public NullTaskList() {
-        tasks = new LinkedList<>();
-        history = new ArrayList<>();
+        // 任务和 history 都延迟创建：首个任务走 singleTask，首个历史值走 firstHistory。
         state = ExecutionState.NEW;
     }
 
@@ -243,11 +256,13 @@ public class NullTaskList implements Serializable {
      */
     private void readObject(ObjectInputStream in) throws IOException, ClassNotFoundException {
         in.defaultReadObject();
-        this.tasks = new LinkedList<>();
+        this.singleTask = null;
+        this.tasks = null;
         this.parent = null;
         this.collect = null;
         this.lastAsyncFuture = null;
-        this.history = new ArrayList<>();
+        this.firstHistory = null;
+        this.history = null;
         this.failure = null;
         this.state = this.lastResult != null ? ExecutionState.SUCCESS : ExecutionState.NEW;
         this.asyncExecution = false;
@@ -257,14 +272,23 @@ public class NullTaskList implements Serializable {
      * 兼容旧快照和并发路径，补齐临时字段与执行状态。
      */
     private void ensureInitialized() {
-        if (tasks == null) {
-            tasks = new LinkedList<>();
-        }
-        if (history == null) {
-            history = new ArrayList<>();
-        }
         if (state == null) {
-            state = (lastResult != null && tasks.isEmpty()) ? ExecutionState.SUCCESS : ExecutionState.NEW;
+            state = (lastResult != null && !hasPendingTasks()) ? ExecutionState.SUCCESS : ExecutionState.NEW;
+        }
+    }
+
+    private boolean hasPendingTasks() {
+        return singleTask != null || (tasks != null && !tasks.isEmpty());
+    }
+
+    private int pendingTaskCount() {
+        return (singleTask == null ? 0 : 1) + (tasks == null ? 0 : tasks.size());
+    }
+
+    private void clearPendingTasks() {
+        singleTask = null;
+        if (tasks != null) {
+            tasks.clear();
         }
     }
 
@@ -278,17 +302,31 @@ public class NullTaskList implements Serializable {
      */
     public synchronized void add(NullTaskFun task) {
         ensureInitialized();
-        // 优化：使用instanceof替代isAssignableFrom，性能更好
-        if (task instanceof NullTaskFunAbs) {
-            tasks.add((NullTaskFunAbs) task);
-        } else {
-            tasks.add(new NullTaskFunAbs() {
-                @Override
-                public NullNode nodeTask(Object value) throws RuntimeException {
-                    return task.nodeTask(value);
-                }
-            });
+        NullTaskFunAbs adapted = adapt(task);
+        if (tasks != null) {
+            tasks.add(adapted);
+            return;
         }
+        if (singleTask == null) {
+            singleTask = adapted;
+            return;
+        }
+        tasks = new LinkedList<>();
+        tasks.add(singleTask);
+        tasks.add(adapted);
+        singleTask = null;
+    }
+
+    private static NullTaskFunAbs adapt(NullTaskFun task) {
+        if (task instanceof NullTaskFunAbs) {
+            return (NullTaskFunAbs) task;
+        }
+        return new NullTaskFunAbs() {
+            @Override
+            public NullNode nodeTask(Object value) throws RuntimeException {
+                return task.nodeTask(value);
+            }
+        };
     }
 
     /**
@@ -488,8 +526,14 @@ public class NullTaskList implements Serializable {
             state = ExecutionState.RUNNING_ASYNC;
             cached = lastResult;
             prefix = parent;
-            localTasks = new ArrayList<>(tasks);
-            tasks.clear();
+            localTasks = new ArrayList<>(pendingTaskCount());
+            if (singleTask != null) {
+                localTasks.add(singleTask);
+            }
+            if (tasks != null) {
+                localTasks.addAll(tasks);
+            }
+            clearPendingTasks();
             result = new CompletableFuture<>();
             lastAsyncFuture = result;
         }
@@ -558,15 +602,19 @@ public class NullTaskList implements Serializable {
         while (true) {
             NullTaskFunAbs task;
             synchronized (this) {
-                if (tasks.isEmpty()) {
+                if (singleTask != null) {
+                    task = singleTask;
+                    singleTask = null;
+                } else if (tasks != null && !tasks.isEmpty()) {
+                    task = tasks.poll();
+                } else {
                     break;
                 }
-                task = tasks.poll();
             }
             if (chain != null && chain.isNull && task.preNullEnd()) {
                 synchronized (this) {
                     // 空节点之后的普通节点不可达，清掉避免后续分支误执行。
-                    tasks.clear();
+                    clearPendingTasks();
                 }
                 return chain;
             }
@@ -678,9 +726,20 @@ public class NullTaskList implements Serializable {
             if (state == ExecutionState.RUNNING_SYNC) {
                 return false;
             }
-            for (NullTaskFunAbs task : tasks) {
-                if (task.isAsyncBoundary()) {
-                    return true;
+            if (singleTask != null && singleTask.isAsyncBoundary()) {
+                return true;
+            }
+            if (tasks != null && !tasks.isEmpty()) {
+                if (tasks.size() == 1) {
+                    if (tasks.getFirst().isAsyncBoundary()) {
+                        return true;
+                    }
+                } else {
+                    for (NullTaskFunAbs task : tasks) {
+                        if (task.isAsyncBoundary()) {
+                            return true;
+                        }
+                    }
                 }
             }
             prefix = parent;
@@ -697,7 +756,15 @@ public class NullTaskList implements Serializable {
         }
         synchronized (this) {
             if (history == null) {
-                history = new ArrayList<>();
+                if (firstHistory == null) {
+                    firstHistory = value;
+                    return;
+                }
+                // 第二个值到达时，历史还包含 firstHistory、当前值和 tasks 中的后续节点；
+                // 按这个上界一次性给足容量，避免 NullCheck 这类多任务列表反复扩容。
+                history = new ArrayList<>(Math.max(2, pendingTaskCount() + 2));
+                history.add(firstHistory);
+                firstHistory = null;
             }
             history.add(value);
         }
@@ -708,13 +775,18 @@ public class NullTaskList implements Serializable {
      */
     private void collectHistory(NullCollect target) {
         NullTaskList prefix;
+        Object localFirstHistory;
         List<Object> localHistory;
         synchronized (this) {
             prefix = parent;
+            localFirstHistory = firstHistory;
             localHistory = history == null ? null : new ArrayList<>(history);
         }
         if (prefix != null) {
             prefix.collectHistory(target);
+        }
+        if (localFirstHistory != null) {
+            target.add(localFirstHistory);
         }
         if (localHistory != null) {
             for (Object value : localHistory) {
